@@ -1,0 +1,23 @@
+[0:00 — HOOK]
+Did you know that over 75 percent of technical resumes are rejected by automated Applicant Tracking Systems before a human recruiter ever sees them? Most job seekers miss out simply because their experience isn't translated into exact ATS keywords or quantifiable impact metrics. (pause)
+
+[0:20 — WHAT IT IS]
+Hi everyone! Today I am excited to introduce ats-resume-concierge, an autonomous multi-agent AI career concierge built with Google ADK 2.0. It bridges the gap between candidate talent and hiring algorithms by automatically tailoring resumes to job descriptions and simulating real hiring manager evaluations. (pause)
+
+[0:40 — SHOW THE BANNER]
+(show assets/cover_page_banner.png)
+As you can see on screen, ats-resume-concierge brings production-grade multi-agent collaboration, model context protocol tools, and enterprise security into a single cohesive platform. (pause)
+
+[1:00 — ARCHITECTURE]
+(show assets/architecture_diagram.png)
+Let's look under the hood at how our agents work together. When a user submits their resume and target job description, the request first hits our Security Checkpoint node. This node scrubs sensitive PII like SSNs and phone numbers and blocks potential prompt injection attempts. Next, our Root Orchestrator Agent takes over and delegates tasks across two specialized sub-agents: the Resume Tailor Agent and the ATS Evaluator Agent. The Tailor Agent rewrites experience bullets using Google's proven X-Y-Z formula, while our standalone MCP Tools Server calculates real-time keyword density and detects overused clichés. (pause)
+
+[2:00 — LIVE DEMO]
+(switch to playground at localhost:18081)
+Now let's see it in action! Here in the ADK Web Playground, I'll paste a standard developer resume alongside a job description seeking a Senior Full Stack Engineer skilled in React, Next.js, and Microservices. Watch as the agent executes! In Part 1, the Resume Tailor Agent transforms generic statements into powerful, metric-driven achievements like 'Engineered high-throughput React microservices reducing latency by 30%'. In Part 2, our ATS Evaluator Agent scans the output and provides a structured evaluation report showing a 94 out of 100 ATS match score! (pause)
+
+[3:00 — SECURITY & MCP]
+Beyond raw intelligence, security and modularity are at the core of this project. Every decision is audited with structured JSON logs, and our standalone FastMCP tools isolate complex evaluation logic so any agent in our system can re-use keyword extraction and format verification on the fly. (pause)
+
+[3:30 — IMPACT / CLOSE]
+ats-resume-concierge transforms hours of tedious resume editing into seconds of automated, high-precision optimization. Thank you for listening, and I welcome any questions!
