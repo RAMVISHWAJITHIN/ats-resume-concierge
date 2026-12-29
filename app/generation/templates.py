@@ -20,7 +20,7 @@ TEMPLATES = {
         "description": "Same geometry as Professional Classic with a sans-serif pair and quieter accent.",
         "font": SANS,
         "family": SANS,
-        "accent": "#111827",
+        "accent": "#111111",
         "heading_case": "upper",
     },
     "technical_developer": {
@@ -29,7 +29,7 @@ TEMPLATES = {
         "description": "Skills and projects kept easy for ATS parsers to read.",
         "font": SANS,
         "family": SANS,
-        "accent": "#0f172a",
+        "accent": "#111111",
         "heading_case": "upper",
     },
     "fresh_graduate": {
@@ -38,7 +38,7 @@ TEMPLATES = {
         "description": "Education and projects first, without decorative graphics.",
         "font": SANS,
         "family": SANS,
-        "accent": "#1e3a5f",
+        "accent": "#111111",
         "heading_case": "title",
     },
     "experienced_professional": {
@@ -47,7 +47,7 @@ TEMPLATES = {
         "description": "Experience-forward layout with standard dates.",
         "font": SERIF,
         "family": SERIF,
-        "accent": "#1f2937",
+        "accent": "#111111",
         "heading_case": "upper",
     },
     "executive": {
@@ -65,7 +65,7 @@ TEMPLATES = {
         "description": "Education, research, and publications-friendly headings.",
         "font": SERIF,
         "family": SERIF,
-        "accent": "#1e293b",
+        "accent": "#111111",
         "heading_case": "title",
     },
 }
@@ -79,6 +79,12 @@ HEADINGS = {
     "certifications": "Certifications",
     "achievements": "Achievements",
     "publications": "Publications",
+    "key_strengths": "Key Strengths",
+    "strengths": "Strengths",
+    "core_competencies": "Core Competencies",
+    "soft_skills": "Soft Skills",
+    "languages": "Languages",
+    "interests": "Interests",
 }
 
 

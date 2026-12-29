@@ -281,7 +281,7 @@ def _styles(family: str, tier: FitTier | None, cover: CoverScale | None, accent:
             fontSize=scale.name,
             leading=scale.name_leading,
             alignment=TA_CENTER,
-            textColor=_color(accent),
+            textColor=_color(accent or TEXT_COLOR),
         ),
         "location": ParagraphStyle(
             "ResumeLocation",
@@ -305,7 +305,7 @@ def _styles(family: str, tier: FitTier | None, cover: CoverScale | None, accent:
             fontSize=scale.heading,
             leading=scale.heading_leading,
             alignment=TA_LEFT,
-            textColor=_color(accent),
+            textColor=_color(accent or TEXT_COLOR),
         ),
         "body": ParagraphStyle(
             "ResumeBody",
