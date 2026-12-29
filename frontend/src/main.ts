@@ -12,7 +12,24 @@ import {
   startOptimize,
 } from "./api";
 import { clearHistory, exportHistory, importHistory, listHistory, saveHistory } from "./idb";
-import { THEMES, applyTheme, getTheme, persistTheme, readStoredTheme } from "./theme";
+import {
+  DEFAULT_FONT,
+  FONTS,
+  THEME_CATEGORIES,
+  THEMES,
+  FONT_PREVIEW_SENTENCE,
+  applyFont,
+  applyTheme,
+  loadFontPreviews,
+  getFont,
+  getTheme,
+  persistFont,
+  persistTheme,
+  readStoredFont,
+  readStoredTheme,
+  resetAppearance,
+  type ThemeFilter,
+} from "./theme";
 
 type Route =
   | "/"
@@ -168,33 +185,63 @@ function captureForm(): void {
 }
 
 let appearanceOpen = false;
+let appearanceQuery = "";
+let appearanceCategory: ThemeFilter = "all";
 
 function currentTheme() {
   return getTheme(document.documentElement.dataset.theme || readStoredTheme());
 }
 
+function currentFont() {
+  return getFont(document.documentElement.dataset.font || readStoredFont());
+}
+
+function visibleThemes() {
+  const query = appearanceQuery.trim().toLowerCase();
+  return THEMES.filter((theme) => {
+    const matchesQuery = !query || theme.name.toLowerCase().includes(query);
+    const matchesCategory = appearanceCategory === "all" || theme.categories.includes(appearanceCategory);
+    return matchesQuery && matchesCategory;
+  });
+}
+
 function appearancePanel(): string {
   if (!appearanceOpen) return "";
   const selected = currentTheme();
+  const font = currentFont();
+  const themes = visibleThemes();
   return `<div class="appearance-overlay" id="appearance-overlay">
     <div class="appearance-panel" role="dialog" aria-modal="true" aria-labelledby="appearance-title">
       <div class="appearance-header">
         <div>
           <h2 id="appearance-title">Appearance</h2>
-          <p>${escapeHtml(selected.name)}</p>
+          <p>${escapeHtml(selected.name)} · ${escapeHtml(font.name)}</p>
         </div>
         <button type="button" class="appearance-icon-btn" id="appearance-close" aria-label="Close appearance settings">×</button>
       </div>
       <div class="appearance-body">
+        <input class="appearance-search" id="appearance-search" type="search" placeholder="Search themes" value="${escapeHtml(appearanceQuery)}" />
+        <div class="appearance-filters" role="tablist" aria-label="Theme categories">
+          ${THEME_CATEGORIES.map((category) => `<button type="button" class="appearance-filter" data-category="${category}" aria-pressed="${appearanceCategory === category}">${category[0].toUpperCase()}${category.slice(1)}</button>`).join("")}
+        </div>
         <div class="appearance-theme-grid">
-          ${THEMES.map((item) => `<button type="button" class="appearance-theme-card ${item.id === selected.id ? "is-selected" : ""}" data-theme-id="${item.id}" aria-pressed="${item.id === selected.id}">
-            <span class="appearance-swatches" aria-hidden="true"><span style="background:${item.primary}"></span><span style="background:${item.secondary}"></span></span>
+          ${themes.map((item) => `<button type="button" class="appearance-theme-card ${item.id === selected.id ? "is-selected" : ""}" data-theme-id="${item.id}" aria-pressed="${item.id === selected.id}">
+            <span class="appearance-swatches" aria-hidden="true">${item.swatches.map((color) => `<span style="background:${color}"></span>`).join("")}</span>
             <span class="appearance-theme-name">${escapeHtml(item.name)}</span>
             ${item.id === selected.id ? `<span class="appearance-selected-label">Selected</span>` : ""}
           </button>`).join("")}
         </div>
+        ${themes.length ? "" : `<p class="appearance-empty">No themes match that search.</p>`}
+        <section class="appearance-font">
+          <h3>Font</h3>
+          <p class="appearance-font-preview" style="font-family:${font.family}">${FONT_PREVIEW_SENTENCE}</p>
+          <div class="appearance-font-chips">
+            ${FONTS.map((item) => `<button type="button" class="appearance-font-chip" data-font-id="${item.id}" aria-pressed="${item.id === font.id}" style="font-family:${item.family}">${escapeHtml(item.name)}</button>`).join("")}
+          </div>
+        </section>
       </div>
       <div class="appearance-footer">
+        <button type="button" class="appearance-reset" id="appearance-reset">Reset to Default</button>
         <button type="button" class="appearance-close" id="appearance-done">Close</button>
       </div>
     </div>
@@ -244,7 +291,7 @@ function layout(content: string): string {
         <nav aria-label="Primary">
           ${nav}
           <button class="appearance-trigger" id="appearance-toggle" type="button" data-appearance-toggle aria-expanded="${appearanceOpen}" aria-haspopup="dialog">
-            <span class="appearance-trigger-swatches" aria-hidden="true"><span style="background:${currentTheme().primary}"></span><span style="background:${currentTheme().secondary}"></span></span>
+            <span class="appearance-trigger-swatches" aria-hidden="true">${currentTheme().swatches.map((color) => `<span style="background:${color}"></span>`).join("")}</span>
             Appearance
           </button>
         </nav>
@@ -858,13 +905,36 @@ function bind(): void {
   });
   document.getElementById("appearance-toggle")?.addEventListener("click", () => {
     appearanceOpen = !appearanceOpen;
+    if (appearanceOpen) loadFontPreviews();
     render();
-    if (appearanceOpen) document.querySelector<HTMLButtonElement>(".appearance-theme-card")?.focus();
+    if (appearanceOpen) document.getElementById("appearance-search")?.focus();
   });
   document.getElementById("appearance-close")?.addEventListener("click", closeAppearance);
   document.getElementById("appearance-done")?.addEventListener("click", closeAppearance);
+  document.getElementById("appearance-reset")?.addEventListener("click", () => {
+    resetAppearance();
+    appearanceQuery = "";
+    appearanceCategory = "all";
+    render();
+    document.getElementById("appearance-search")?.focus();
+  });
   document.getElementById("appearance-overlay")?.addEventListener("click", (event) => {
     if (event.target === event.currentTarget) closeAppearance();
+  });
+  document.getElementById("appearance-search")?.addEventListener("input", (event) => {
+    appearanceQuery = (event.target as HTMLInputElement).value;
+    const caret = (event.target as HTMLInputElement).selectionStart ?? appearanceQuery.length;
+    render();
+    const search = document.getElementById("appearance-search") as HTMLInputElement | null;
+    search?.focus();
+    search?.setSelectionRange(caret, caret);
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-category]").forEach((node) => {
+    node.addEventListener("click", () => {
+      appearanceCategory = (node.dataset.category as ThemeFilter) || "all";
+      render();
+      document.querySelector<HTMLButtonElement>(`[data-category="${appearanceCategory}"]`)?.focus();
+    });
   });
   document.querySelectorAll<HTMLButtonElement>("[data-theme-id]").forEach((node) => {
     node.addEventListener("click", () => {
@@ -873,6 +943,39 @@ function bind(): void {
       render();
       document.querySelector<HTMLButtonElement>(`[data-theme-id="${next}"]`)?.focus();
     });
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-font-id]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const next = applyFont(node.dataset.fontId || DEFAULT_FONT);
+      persistFont(next);
+      render();
+      document.querySelector<HTMLButtonElement>(`[data-font-id="${next}"]`)?.focus();
+    });
+    node.addEventListener("mouseenter", () => {
+      const preview = document.querySelector<HTMLElement>(".appearance-font-preview");
+      if (preview) preview.style.fontFamily = getFont(node.dataset.fontId || DEFAULT_FONT).family;
+    });
+    node.addEventListener("mouseleave", () => {
+      const preview = document.querySelector<HTMLElement>(".appearance-font-preview");
+      if (preview) preview.style.fontFamily = currentFont().family;
+    });
+  });
+  document.querySelector<HTMLElement>(".appearance-panel")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const panel = event.currentTarget as HTMLElement;
+    const focusable = [...panel.querySelectorAll<HTMLElement>("button, input, [href], select, textarea")].filter(
+      (node) => !node.hasAttribute("disabled"),
+    );
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   });
   document.getElementById("tailor-btn")?.addEventListener("click", () => void runOptimize());
   document.getElementById("retry-ai")?.addEventListener("click", () => {
@@ -1131,6 +1234,7 @@ function closeAppearance(): void {
 
 async function boot(): Promise<void> {
   applyTheme(readStoredTheme());
+  applyFont(readStoredFont());
   state.templateId = localStorage.getItem("templateId") || state.templateId || "professional_classic";
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeAppearance();

@@ -8,28 +8,7 @@
       content="ATS Resume Concierge is a free, open-source resume optimizer. No accounts, no paywalls."
     />
     <title>ATS Resume Concierge</title>
-    <script>
-      (function () {
-        var allowed = [
-          "sage-peach",
-          "indigo-marigold",
-          "teal-coral",
-          "plum-ivory",
-          "navy-mustard",
-          "forest-sand",
-          "charcoal-lime",
-          "burgundy-blush",
-          "ocean-sunset",
-          "slate-mint",
-        ];
-        var theme = "burgundy-blush";
-        try {
-          var stored = localStorage.getItem("ats-theme");
-          if (stored && allowed.indexOf(stored) !== -1) theme = stored;
-        } catch (error) {}
-        document.documentElement.dataset.theme = theme;
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

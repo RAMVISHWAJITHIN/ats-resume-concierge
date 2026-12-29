@@ -569,78 +569,182 @@ def test_cover_letter_retry_does_not_rerun_optimize(server: str) -> None:
         browser.close()
 
 
-def _hex_to_rgb(value: str) -> str:
-    raw = value.strip().lstrip("#")
-    return f"rgb({int(raw[0:2], 16)}, {int(raw[2:4], 16)}, {int(raw[4:6], 16)})"
+def _relative_luminance(rgb: str) -> float:
+    channels = [int(part) for part in rgb.removeprefix("rgb(").removesuffix(")").split(",")]
+
+    def channel(value: int) -> float:
+        scaled = value / 255
+        return scaled / 12.92 if scaled <= 0.04045 else ((scaled + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (channel(value) for value in channels)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
-def test_theme_switcher_applies_and_persists(server: str) -> None:
+def _contrast(foreground: str, background: str) -> float:
+    lighter = max(_relative_luminance(foreground), _relative_luminance(background))
+    darker = min(_relative_luminance(foreground), _relative_luminance(background))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_appearance_panel_matches_portfolio_behavior(server: str) -> None:
     from playwright.sync_api import sync_playwright
-
-    themes = [
-        ("sage-peach", "Sage & Peach", "#6B8F71", "#FFB08A"),
-        ("indigo-marigold", "Indigo & Marigold", "#3226A3", "#FFB400"),
-        ("teal-coral", "Teal & Coral", "#0F766E", "#FF6F61"),
-        ("plum-ivory", "Plum & Ivory", "#5B2A86", "#FFF4E4"),
-        ("navy-mustard", "Navy & Mustard", "#0D2B45", "#E5A700"),
-        ("forest-sand", "Forest & Sand", "#1F4D3A", "#E9C46A"),
-        ("charcoal-lime", "Charcoal & Lime", "#2B2D31", "#A3E635"),
-        ("burgundy-blush", "Burgundy & Blush", "#7A1E3A", "#F4C2C2"),
-        ("ocean-sunset", "Ocean & Sunset", "#1D4E89", "#F28C38"),
-        ("slate-mint", "Slate & Mint", "#334155", "#5EEAD4"),
-    ]
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
+        csp_errors: list[str] = []
+        page.on(
+            "console",
+            lambda message: csp_errors.append(message.text)
+            if "Content Security Policy" in message.text or "content security policy" in message.text.lower()
+            else None,
+        )
         page.goto(server + "/")
-        assert page.locator("#theme-toggle").count() == 0
-        assert page.get_by_role("button", name="Dark mode").count() == 0
+        page.evaluate("() => localStorage.clear()")
+        page.reload()
+        assert page.evaluate("() => document.documentElement.dataset.theme") == "default"
         page.get_by_role("button", name="Appearance").click()
-        page.get_by_role("dialog", name="Appearance").wait_for()
-        for theme_id, _name, primary, secondary in themes:
-            page.locator(f'[data-theme-id="{theme_id}"]').click()
-            page.get_by_role("dialog", name="Appearance").wait_for()
-            values = page.evaluate(
-                """() => {
-                  const style = getComputedStyle(document.documentElement);
-                  const button = document.querySelector('.btn');
-                  return {
-                    theme: document.documentElement.dataset.theme,
-                    primary: style.getPropertyValue('--primary').trim(),
-                    secondary: style.getPropertyValue('--secondary').trim(),
-                    button: button ? getComputedStyle(button).backgroundColor : '',
-                  };
-                }"""
-            )
-            assert values["theme"] == theme_id
-            assert values["primary"].lower() == primary.lower()
-            assert values["secondary"].lower() == secondary.lower()
-            assert values["button"] == _hex_to_rgb(primary)
+        dialog = page.get_by_role("dialog", name="Appearance")
+        dialog.wait_for()
+        assert dialog.locator("h2").inner_text() == "Appearance"
+        assert "Default · Default" in dialog.inner_text()
+        page.wait_for_function(
+            """() => {
+              const playfair = document.querySelector('[data-font-id="playfair-display"]');
+              const fira = document.querySelector('[data-font-id="fira-code"]');
+              const preview = document.getElementById('ats-font-preview-link');
+              return Boolean(
+                playfair && fira && preview && preview.href.includes('text=')
+                && getComputedStyle(playfair).fontFamily.includes('Playfair Display')
+                && getComputedStyle(fira).fontFamily.includes('Fira Code')
+                && document.fonts.check('16px "Playfair Display"', 'Playfair Display')
+                && document.fonts.check('16px "Fira Code"', 'Fira Code')
+              );
+            }"""
+        )
+        chip_fonts = page.evaluate(
+            """() => ({
+              playfair: getComputedStyle(document.querySelector('[data-font-id="playfair-display"]')).fontFamily,
+              fira: getComputedStyle(document.querySelector('[data-font-id="fira-code"]')).fontFamily,
+              previewHref: document.getElementById('ats-font-preview-link')?.href || '',
+              fullHref: document.getElementById('ats-font-link')?.href || '',
+            })"""
+        )
+        assert "Playfair Display" in chip_fonts["playfair"]
+        assert "Fira Code" in chip_fonts["fira"]
+        assert "text=" in chip_fonts["previewHref"]
+        assert chip_fonts["fullHref"] == ""
+        page.locator("#appearance-search").fill("ocean")
+        names = page.locator(".appearance-theme-name").all_inner_texts()
+        assert names == ["Ocean", "Ocean & Sunset"]
+        page.locator("#appearance-search").fill("")
+        page.get_by_role("button", name="Dark", exact=True).click()
+        dark_names = page.locator(".appearance-theme-name").all_inner_texts()
+        assert dark_names
+        assert all(
+            page.locator("[data-theme-id]").nth(index).get_attribute("data-theme-id")
+            in {
+                "professional-dark",
+                "corporate-blue",
+                "slate",
+                "midnight",
+                "amoled",
+                "graphite",
+                "deep-purple",
+                "cyberpunk",
+                "neon-green",
+                "dracula",
+                "sunset",
+                "ocean",
+                "forest",
+                "emerald",
+                "cherry",
+            }
+            for index in range(len(dark_names))
+        )
+        page.locator('[data-theme-id="dracula"]').click()
+        dialog.wait_for()
+        colors = page.evaluate(
+            """() => {
+              const style = getComputedStyle(document.body);
+              return {
+                theme: document.documentElement.dataset.theme,
+                background: style.backgroundColor,
+                color: style.color,
+                bgVar: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+              };
+            }"""
+        )
+        assert colors["theme"] == "dracula"
+        assert colors["bgVar"].lower() == "#282a36"
+        assert _relative_luminance(colors["background"]) < 0.2
+        assert _contrast(colors["color"], colors["background"]) >= 4.5
+        page.get_by_role("button", name="Fira Code").click()
+        page.wait_for_function("() => getComputedStyle(document.body).fontFamily.includes('Fira Code')")
+        font_family = page.evaluate("() => getComputedStyle(document.body).fontFamily")
+        assert "Fira Code" in font_family
+        full_font = page.evaluate("() => document.getElementById('ats-font-link')?.href || ''")
+        assert "family=Fira+Code" in full_font
+        assert "text=" not in full_font
+
+        page.locator(".appearance-panel").evaluate(
+            """(panel) => {
+              const focusable = [...panel.querySelectorAll('button, input')];
+              focusable[focusable.length - 1].focus();
+            }"""
+        )
+        page.keyboard.press("Tab")
+        assert page.evaluate("() => document.activeElement && document.activeElement.closest('.appearance-panel') !== null")
+        page.keyboard.press("Shift+Tab")
+        assert page.evaluate("() => document.activeElement && document.activeElement.closest('.appearance-panel') !== null")
+
         page.keyboard.press("Escape")
+        assert page.get_by_role("dialog", name="Appearance").count() == 0
+        assert page.evaluate("() => document.activeElement && document.activeElement.id") == "appearance-toggle"
+
         page.reload()
         persisted = page.evaluate(
             """() => ({
               theme: document.documentElement.dataset.theme,
-              stored: localStorage.getItem('ats-theme'),
-              primary: getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),
+              font: document.documentElement.dataset.font,
+              storedTheme: localStorage.getItem('portfolio_theme'),
+              storedFont: localStorage.getItem('portfolio_font'),
+              fontFamily: getComputedStyle(document.body).fontFamily,
             })"""
         )
-        assert persisted["theme"] == "slate-mint"
-        assert persisted["stored"] == "slate-mint"
-        assert persisted["primary"].lower() == "#334155"
+        assert persisted["theme"] == "dracula"
+        assert persisted["font"] == "fira-code"
+        assert persisted["storedTheme"] == "dracula"
+        assert persisted["storedFont"] == "fira-code"
+        assert "Fira Code" in persisted["fontFamily"]
+
+        page.get_by_role("button", name="Appearance").click()
+        page.get_by_role("button", name="Reset to Default").click()
+        reset = page.evaluate(
+            """() => ({
+              theme: document.documentElement.dataset.theme,
+              font: document.documentElement.dataset.font,
+              storedTheme: localStorage.getItem('portfolio_theme'),
+              storedFont: localStorage.getItem('portfolio_font'),
+            })"""
+        )
+        assert reset["theme"] == "default"
+        assert reset["font"] == "default"
+        assert reset["storedTheme"] is None
+        assert reset["storedFont"] is None
 
         page.set_viewport_size({"width": 375, "height": 812})
-        trigger = page.get_by_role("button", name="Appearance")
-        assert trigger.is_visible()
-        trigger.click()
+        if page.get_by_role("dialog", name="Appearance").count() == 0:
+            page.get_by_role("button", name="Appearance").click()
         panel = page.locator(".appearance-panel")
         panel.wait_for()
         box = panel.bounding_box()
         assert box
+        assert box["width"] >= 340
         assert box["x"] >= 0
-        assert box["y"] >= 0
         assert box["x"] + box["width"] <= 376
         assert box["y"] + box["height"] <= 813
-        assert page.locator(".appearance-theme-card").count() == 10
+        assert page.locator(".appearance-header").is_visible()
+        assert page.locator(".appearance-footer").is_visible()
+        assert csp_errors == []
         browser.close()
