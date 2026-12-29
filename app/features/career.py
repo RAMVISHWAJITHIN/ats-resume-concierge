@@ -115,6 +115,8 @@ def match_jobs(resume: ResumeDocument, job_descriptions: list[str]) -> dict[str,
                 "title": jd.title,
                 "seniority": jd.seniority,
                 "score": score.model_dump(),
+                "match_percent": score.total,
+                "matched_required": score.matched_required,
                 "missing_required": score.missing_required,
             }
         )
@@ -122,24 +124,63 @@ def match_jobs(resume: ResumeDocument, job_descriptions: list[str]) -> dict[str,
     return {"matches": results}
 
 
+def _is_education_requirement(text: str, jd) -> bool:
+    lowered = text.lower()
+    if any(req.text == text and req.kind == "education" for req in jd.requirements):
+        return True
+    return any(token in lowered for token in ["bachelor", "master", "degree", "b.tech", "b.e"])
+
+
+def _learning_note(skill: str, required: bool) -> str:
+    level = "required" if required else "preferred"
+    return (
+        f"{skill} is a {level} skill on this job description and is not evidenced on the resume. "
+        f"Study {skill} with a small project before adding it."
+    )
+
+
 def skills_gap(resume: ResumeDocument, jd_text: str) -> dict[str, Any]:
+    from app.scoring.ats import education_requirement_status, score_document
+
     jd = analyze_job_description(jd_text)
-    markdown = resume_to_markdown(resume)
-    score = score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
-    missing = score.missing_required + score.missing_preferred
+    score = score_document(resume, jd_text, jd=jd)
+    missing_all = score.missing_required + score.missing_preferred
+    education_items = []
+    missing_skills = []
+    for item in missing_all + score.matched_required + score.matched_preferred:
+        if _is_education_requirement(item, jd):
+            status = education_requirement_status(resume, item)
+            education_items.append({"requirement": item, "status": status})
+        elif item in missing_all:
+            missing_skills.append(item)
+    # Keep unique education rows.
+    unique_edu = []
+    seen_edu = set()
+    for item in education_items:
+        key = item["requirement"].lower()
+        if key not in seen_edu:
+            unique_edu.append(item)
+            seen_edu.add(key)
+    matched_skills = [
+        item
+        for item in score.matched_required + score.matched_preferred
+        if not _is_education_requirement(item, jd)
+    ]
     priorities = []
-    for skill in missing:
+    for skill in missing_skills:
+        required = skill in score.missing_required
         priorities.append(
             {
                 "skill": skill,
-                "priority": "high" if skill in score.missing_required else "medium",
-                "note": "This skill is not evidenced on the resume. Learn it before claiming it.",
+                "priority": "high" if required else "medium",
+                "note": _learning_note(skill, required),
             }
         )
     return {
-        "matched_required": score.matched_required,
-        "missing": missing,
+        "matched_required": matched_skills,
+        "missing": missing_skills,
         "learning_priorities": priorities,
+        "education_requirements": unique_edu,
         "disclaimer": "Missing skills are not added to the resume. This list is for learning, not keyword stuffing.",
     }
 
@@ -258,24 +299,34 @@ async def generate_cover_letter(
         f"Thank you for your consideration.\n{name}\n"
     )
     if provider is None:
-        return {"cover_letter": fallback, "llm_used": False, "validation_issues": []}
+        return {
+            "cover_letter": fallback,
+            "paragraphs": [part.strip() for part in fallback.split("\n\n") if part.strip()],
+            "llm_used": False,
+            "validation_issues": [],
+        }
     payload = await provider.generate_json(
         system=COVER_LETTER_SYSTEM,
         user="\n\n".join(
             [
                 wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
                 wrap_untrusted("job_description", jd_text),
-                "Return JSON: {cover_letter}.",
+                "Return JSON: {paragraphs, cover_letter}. paragraphs must be 3 to 5 short body paragraphs only. "
+                "Do not include a greeting, date, recipient block, or sign-off in paragraphs.",
             ]
         ),
         schema_name="cover_letter",
     )
-    letter = str(payload.get("cover_letter") or fallback)
+    raw_paragraphs = payload.get("paragraphs")
+    paragraphs = [str(item).strip() for item in raw_paragraphs if str(item).strip()] if isinstance(raw_paragraphs, list) else []
+    letter = "\n\n".join(paragraphs) or str(payload.get("cover_letter") or fallback)
     issues = validate_claims(resume, letter)
     if any(issue.severity == "block" for issue in issues):
         letter = fallback
+        paragraphs = [part.strip() for part in fallback.split("\n\n") if part.strip()]
     return {
         "cover_letter": letter,
+        "paragraphs": paragraphs,
         "llm_used": True,
         "validation_issues": [issue.model_dump() for issue in issues],
     }

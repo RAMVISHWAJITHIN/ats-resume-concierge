@@ -227,7 +227,16 @@ def _section_blocks(resume: ResumeDocument, key: str, template: dict[str, str], 
             )
             description = collapse(project.description)
             bullets = [strip_bullet(item) for item in project.bullets if strip_bullet(item)]
-            if description and description not in bullets:
+            if description:
+                bullets = [
+                    bullet[len(description) :].strip(" :-")
+                    if bullet.lower().startswith(description.lower()) and bullet.lower() != description.lower()
+                    else bullet
+                    for bullet in bullets
+                    if bullet.lower() != description.lower()
+                ]
+                bullets = [bullet for bullet in bullets if bullet]
+            if description and not any(description.lower() in bullet.lower() for bullet in bullets):
                 blocks.append(
                     Block(
                         kind="body",

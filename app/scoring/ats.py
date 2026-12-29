@@ -24,6 +24,28 @@ BACHELOR_MARKERS = [
     "b.sc",
     "b.a",
 ]
+MASTER_MARKERS = ["master", "m.tech", "mtech", "m.s", "msc", "m.sc", "mba"]
+RELATED_FIELD_MARKERS = [
+    "computer",
+    "software",
+    "information technology",
+    "information systems",
+    "computer science",
+    "computer engineering",
+    "cse",
+    "it",
+]
+SKILL_ALIASES = {
+    "javascript": ["javascript", "js", "ecmascript"],
+    "js": ["javascript", "js", "ecmascript"],
+    "node.js": ["node.js", "nodejs", "node"],
+    "nodejs": ["node.js", "nodejs", "node"],
+    "node": ["node.js", "nodejs", "node"],
+    "react": ["react", "react.js", "reactjs"],
+    "typescript": ["typescript", "ts"],
+    "postgres": ["postgresql", "postgres"],
+    "postgresql": ["postgresql", "postgres"],
+}
 
 VAGUE_PHRASES = [
     "hardworking",
@@ -91,24 +113,44 @@ def _degree_evidence(resume: ResumeDocument) -> str:
 
 
 def resume_has_bachelor(resume: ResumeDocument) -> bool:
-    return any(marker in _degree_evidence(resume) for marker in BACHELOR_MARKERS)
+    blob = _degree_evidence(resume)
+    return any(marker in blob for marker in BACHELOR_MARKERS + MASTER_MARKERS)
+
+
+def _related_field(blob: str) -> bool:
+    return any(marker in blob for marker in RELATED_FIELD_MARKERS)
+
+
+def education_requirement_status(resume: ResumeDocument, requirement: str) -> str:
+    blob = _degree_evidence(resume)
+    if not blob.strip():
+        return "unclear"
+    lowered = requirement.lower()
+    has_degree = resume_has_bachelor(resume) or any(marker in blob for marker in MASTER_MARKERS)
+    if not has_degree:
+        return "not met"
+    if "related field" in lowered or _related_field(blob):
+        return "met"
+    field_tokens = [
+        tok
+        for tok in re.findall(r"[a-z]{4,}", lowered)
+        if tok not in {"bachelor", "master", "degree", "related", "field", "science"}
+    ]
+    if not field_tokens or any(tok in blob for tok in field_tokens):
+        return "met"
+    return "unclear"
+
+
+def _alias_terms(term: str) -> list[str]:
+    lowered = term.lower().strip()
+    return SKILL_ALIASES.get(lowered, [lowered])
 
 
 def requirement_evidenced(term: str, evidence: str, resume: ResumeDocument) -> bool:
     lowered = term.lower()
-    if "bachelor" in lowered or "degree" in lowered:
-        if not resume_has_bachelor(resume) and not _contains_term(_degree_evidence(resume), term):
-            return False
-        field_tokens = [
-            tok
-            for tok in re.findall(r"[a-z]{4,}", lowered)
-            if tok not in {"bachelor", "degree", "related", "field"}
-        ]
-        blob = _degree_evidence(resume)
-        return not field_tokens or any(tok in blob for tok in field_tokens) or "computer" in blob
-    if _contains_term(evidence, term):
-        return True
-    return False
+    if "bachelor" in lowered or "master" in lowered or "degree" in lowered or "b.tech" in lowered:
+        return education_requirement_status(resume, term) == "met"
+    return any(_contains_term(evidence, alias) for alias in _alias_terms(term))
 
 
 def _coverage(
@@ -179,21 +221,13 @@ def _education_score(resume: ResumeDocument, jd: JobDescription) -> float:
     edu_reqs = [r for r in jd.requirements if r.kind in {"education", "certification"}]
     if not edu_reqs:
         return 100.0 if resume.education or resume.certifications else 80.0
-    blob = _degree_evidence(resume)
     hits = 0
-    resume_has_bachelor = any(marker in blob for marker in BACHELOR_MARKERS)
     for req in edu_reqs:
-        req_text = req.text.lower()
-        if "bachelor" in req_text and resume_has_bachelor:
-            field_tokens = [
-                tok
-                for tok in re.findall(r"[a-z]{4,}", req_text)
-                if tok not in {"bachelor", "degree", "related", "field", "science"}
-            ]
-            if not field_tokens or any(tok in blob for tok in field_tokens) or "computer" in blob:
-                hits += 1
-                continue
-        tokens = list(re.findall(r"[a-z]{3,}", req_text))
+        if req.kind == "education" and education_requirement_status(resume, req.text) == "met":
+            hits += 1
+            continue
+        tokens = list(re.findall(r"[a-z]{3,}", req.text.lower()))
+        blob = _degree_evidence(resume) + " " + _normalize(" ".join(resume.certifications))
         if any(tok in blob for tok in tokens):
             hits += 1
     return round(100.0 * hits / len(edu_reqs), 2)

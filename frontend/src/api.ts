@@ -86,11 +86,17 @@ export async function previewResume(resume: unknown, templateId: string): Promis
   return postJson("/api/preview", { resume, template_id: templateId, format: "pdf" });
 }
 
-export async function downloadCover(text: string, name: string | null, format: string, resume: unknown): Promise<void> {
+export async function downloadCover(
+  text: string,
+  name: string | null,
+  format: string,
+  resume: unknown,
+  recipient: { recipient_name?: string; recipient_title?: string; organization?: string } = {},
+): Promise<void> {
   const response = await fetch(`${API_BASE}/api/export-cover-letter`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, name, format, resume }),
+    body: JSON.stringify({ text, name, format, resume, ...recipient }),
   });
   if (!response.ok) throw new Error("Cover letter download failed");
   const blob = await response.blob();

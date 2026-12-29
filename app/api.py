@@ -101,7 +101,7 @@ class MatchIn(BaseModel):
 
 class ChatIn(BaseModel):
     resume_text: str
-    question: str
+    question: str = Field(min_length=1)
 
 
 class ExportIn(BaseModel):
@@ -467,25 +467,28 @@ def create_app() -> FastAPI:
     @app.post("/api/export-cover-letter")
     async def export_cover(request: Request, payload: CoverExportIn) -> Response:
         limiter.check(request)
-        resume = ResumeDocument.model_validate(payload.resume) if payload.resume else None
+        from app.security.sanitize import sanitize_resume, strip_meta_text
+
+        resume = sanitize_resume(ResumeDocument.model_validate(payload.resume)) if payload.resume else None
+        text = guard_text(payload.text)
         page_size = payload.page_size if payload.page_size in {"letter", "a4"} else "letter"
         kwargs = {
             "resume": resume,
             "page_size": page_size,
-            "recipient_name": payload.recipient_name,
-            "recipient_title": payload.recipient_title,
-            "organization": payload.organization,
-            "address": payload.address,
-            "subject": payload.subject,
+            "recipient_name": strip_meta_text(payload.recipient_name or "") or None,
+            "recipient_title": strip_meta_text(payload.recipient_title or "") or None,
+            "organization": strip_meta_text(payload.organization or "") or None,
+            "address": strip_meta_text(payload.address or "") or None,
+            "subject": strip_meta_text(payload.subject or "") or None,
         }
         if payload.format == "docx":
-            data = generate_cover_letter_docx(payload.text, payload.name, **kwargs)
+            data = generate_cover_letter_docx(text, payload.name, **kwargs)
             return Response(
                 data,
                 media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 headers={"Content-Disposition": "attachment; filename=cover-letter.docx"},
             )
-        data = generate_cover_letter_pdf(payload.text, payload.name, **kwargs)
+        data = generate_cover_letter_pdf(text, payload.name, **kwargs)
         return Response(data, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=cover-letter.pdf"})
 
     @app.post("/api/preview")
@@ -507,9 +510,11 @@ def create_app() -> FastAPI:
     @app.post("/api/preview-cover-letter")
     async def preview_cover(request: Request, payload: CoverExportIn) -> dict[str, Any]:
         limiter.check(request)
-        resume = ResumeDocument.model_validate(payload.resume) if payload.resume else None
+        from app.security.sanitize import sanitize_resume
+
+        resume = sanitize_resume(ResumeDocument.model_validate(payload.resume)) if payload.resume else None
         result = preview_cover_letter(
-            payload.text,
+            guard_text(payload.text),
             payload.name,
             resume=resume,
             page_size=payload.page_size if payload.page_size in {"letter", "a4"} else "letter",

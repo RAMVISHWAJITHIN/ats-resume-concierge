@@ -6,6 +6,14 @@ import re
 
 from app.schemas import JobDescription, Requirement, RequirementCategory, RequirementKind
 
+SKILL_ALIASES = {
+    "js": "javascript",
+    "node": "node.js",
+    "nodejs": "node.js",
+    "reactjs": "react",
+    "react.js": "react",
+}
+
 SKILL_CATALOG: dict[str, RequirementKind] = {
     "python": "language",
     "java": "language",
@@ -158,12 +166,18 @@ def analyze_job_description(text: str) -> JobDescription:
     seen: set[str] = set()
     lowered = text.lower()
 
-    for skill, kind in SKILL_CATALOG.items():
+    catalog = dict(SKILL_CATALOG)
+    for alias, canonical in SKILL_ALIASES.items():
+        catalog.setdefault(alias, SKILL_CATALOG.get(canonical, "technical_skill"))
+
+    for skill, kind in catalog.items():
         pattern = r"(?<![A-Za-z0-9])" + re.escape(skill) + r"(?![A-Za-z0-9])"
         matches = list(re.finditer(pattern, lowered))
         if not matches:
             continue
-        key = skill.lower()
+        key = SKILL_ALIASES.get(skill.lower(), skill.lower())
+        kind = SKILL_CATALOG.get(key, kind)
+        skill = key
         if key in seen:
             continue
         seen.add(key)

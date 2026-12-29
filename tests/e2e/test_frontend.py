@@ -27,6 +27,8 @@ def server() -> str:
     port = _free_port()
     env = os.environ.copy()
     env["ENVIRONMENT"] = "development"
+    env["RATE_LIMIT_PER_MINUTE"] = "200"
+    env["RATE_LIMIT_AI_PER_HOUR"] = "200"
     proc = subprocess.Popen(
         ["uv", "run", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=ROOT,
@@ -98,6 +100,9 @@ def test_templates_select_optimize_and_export(server: str) -> None:
         page.get_by_role("heading", name="Optimize your resume").wait_for()
         selected = page.locator("#template").input_value()
         assert selected
+        page.reload()
+        page.get_by_role("heading", name="Optimize your resume").wait_for()
+        assert page.locator("#template").input_value() == selected
         page.get_by_label("Or paste resume text").fill(
             "Alex Rivera\nalex.rivera@example.com\n\nSkills\nPython, FastAPI, PostgreSQL\n\nExperience\nEngineer at Northwind\nJan 2021 - Present\n- Developed FastAPI services.\n\nEducation\nB.S. Software Engineering, 2018\n"
         )
@@ -142,4 +147,158 @@ def test_interview_prep_renders_cards(server: str) -> None:
         assert page.get_by_text("Why this is asked:").first.is_visible()
         assert page.get_by_role("button", name="Copy all").is_visible()
         assert "{" not in page.locator("#tool-output").inner_text()
+        browser.close()
+
+
+def _write_resume(path: Path) -> None:
+    path.write_text(
+        "Alex Rivera\nalex.rivera@example.com\n\nSkills\nPython, FastAPI\n\nExperience\nEngineer at Northwind\nJan 2021 - Present\n- Developed FastAPI services.\n",
+        encoding="utf-8",
+    )
+
+
+def test_interview_and_analyze_file_upload_and_chat_payload(server: str, tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    resume_path = tmp_path / "alex-rivera.txt"
+    _write_resume(resume_path)
+    parse_payloads: list[str] = []
+    chat_payloads: list[dict] = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+
+        def capture_parse(route):
+            parse_payloads.append(route.request.post_data or "")
+            route.continue_()
+
+        def capture_chat(route):
+            chat_payloads.append(route.request.post_data_json or {})
+            route.continue_()
+
+        page.route("**/api/parse", capture_parse)
+        page.route("**/api/chat", capture_chat)
+
+        page.goto(server + "/interview")
+        page.locator("#tool-resume-file").set_input_files(str(resume_path))
+        page.get_by_label("Job description").fill("Backend engineer using FastAPI")
+        page.get_by_role("button", name="Prepare questions").click()
+        page.locator("summary").first.wait_for(timeout=15000)
+        assert parse_payloads, "Interview upload never reached /api/parse"
+        assert "alex-rivera.txt" in parse_payloads[-1] or "Alex Rivera" in parse_payloads[-1]
+        assert page.locator("#tool-resume").input_value()
+
+        page.goto(server + "/analyze")
+        page.locator("#tool-resume-file").set_input_files(str(resume_path))
+        page.get_by_role("button", name="Analyze resume").click()
+        page.get_by_role("heading", name="Resume analysis").wait_for(timeout=15000)
+        assert len(parse_payloads) >= 2
+
+        page.locator("#chat-question").fill("What skills are listed?")
+        page.get_by_role("button", name="Ask").click()
+        page.get_by_role("heading", name="Answer").wait_for(timeout=15000)
+        assert chat_payloads, "Chat request was not sent"
+        assert chat_payloads[-1].get("question") == "What skills are listed?"
+        browser.close()
+
+
+def _assert_no_json(page) -> None:
+    text = page.locator("#tool-output").inner_text()
+    assert '{"' not in text
+    assert "matched_required" not in text
+    assert "learning_priorities" not in text
+
+
+def test_analyze_shows_shared_loader(server: str) -> None:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+
+        held: list = []
+
+        def hold_analyze(route):
+            held.append(route)
+
+        page.route("**/api/analyze", hold_analyze)
+        page.goto(server + "/analyze")
+        page.locator("#tool-resume").fill("Jordan Hale\njordan.hale@example.com\nSkills\nPython\n")
+        page.get_by_role("button", name="Analyze resume").click()
+        loader = page.locator("#tool-loading .loading-state")
+        loader.wait_for(timeout=5000)
+        assert page.locator("#tool-loading .spinner").is_visible()
+        assert page.locator("#tool-loading .skeleton").is_visible()
+        assert page.locator("#run-analyze").is_disabled()
+        assert page.get_by_text("Analyzing your resume…").is_visible()
+        assert page.locator("#tool-resume").input_value().startswith("Jordan Hale")
+        assert held, "Analyze request was not held"
+        held[0].continue_()
+        page.get_by_role("heading", name="Resume analysis").wait_for(timeout=15000)
+        browser.close()
+
+
+def test_result_pages_are_human_readable(server: str) -> None:
+    from playwright.sync_api import sync_playwright
+
+    resume = (
+        "Jordan Hale\njordan.hale@example.com\n\nSkills\nReact, Node, JS, Python\n\n"
+        "Experience\nFrontend Engineer at Northwind\nJan 2022 - Present\n- Built React screens.\n\n"
+        "Education\nB.Tech Information Technology, 2020\n"
+    )
+    jd = "Frontend Engineer\nRequired: React, Node, JS, Python.\nBachelor's degree in Computer Science or a related field."
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+
+        page.goto(server + "/analyze")
+        page.locator("#tool-resume").fill(resume)
+        page.get_by_role("button", name="Analyze resume").click()
+        page.get_by_role("heading", name="Resume analysis").wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.get_by_role("button", name="Generate summary").click()
+        page.get_by_role("heading", name="Summary").wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.get_by_role("button", name="Enhance bullets").click()
+        page.get_by_role("heading", name="Enhanced bullets").wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.get_by_role("button", name="LinkedIn optimizer").click()
+        page.get_by_role("heading", name="LinkedIn").wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.locator("#chat-question").fill("What skills are listed?")
+        page.get_by_role("button", name="Ask").click()
+        page.get_by_role("heading", name="Answer").wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.goto(server + "/match")
+        page.locator("#tool-resume").fill(resume)
+        page.locator("#tool-jds").fill(jd)
+        page.get_by_role("button", name="Compare jobs").click()
+        page.get_by_text("% match").wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.get_by_role("button", name="Skills gap").click()
+        page.get_by_role("heading", name="Skills gap").wait_for(timeout=15000)
+        page.get_by_text("Education requirement:").wait_for()
+        _assert_no_json(page)
+
+        page.goto(server + "/cover-letter")
+        page.locator("#tool-resume").fill(resume)
+        page.locator("#tool-jd").fill(jd)
+        page.get_by_role("button", name="Generate cover letter").click()
+        page.get_by_role("heading", name="Cover letter", exact=True).wait_for(timeout=15000)
+        _assert_no_json(page)
+
+        page.goto(server + "/interview")
+        page.locator("#tool-resume").fill(resume)
+        page.get_by_label("Job description").fill(jd)
+        page.get_by_role("button", name="Prepare questions").click()
+        page.locator("summary").first.wait_for(timeout=15000)
+        _assert_no_json(page)
         browser.close()

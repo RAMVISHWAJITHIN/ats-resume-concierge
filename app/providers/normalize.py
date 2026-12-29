@@ -73,7 +73,7 @@ def normalize_model_payload(schema_name: str, data: Any) -> dict[str, Any]:
         elif schema_name == "summary" and data and isinstance(data[0], str):
             data = {"summary": data[0]}
         elif schema_name == "cover_letter" and data and isinstance(data[0], str):
-            data = {"cover_letter": "\n".join(str(item) for item in data)}
+            data = {"paragraphs": [str(item) for item in data], "cover_letter": "\n\n".join(str(item) for item in data)}
         else:
             raise ModelOutputError("The model returned a JSON array where an object was required.")
     if not isinstance(data, dict):
@@ -92,8 +92,17 @@ def normalize_model_payload(schema_name: str, data: Any) -> dict[str, Any]:
             raise ModelOutputError("The model returned no usable interview questions.")
     if schema_name == "summary" and not str(data.get("summary") or "").strip():
         raise ModelOutputError("The model returned an empty summary.")
-    if schema_name == "cover_letter" and not str(data.get("cover_letter") or "").strip():
-        raise ModelOutputError("The model returned an empty cover letter.")
+    if schema_name == "cover_letter":
+        paragraphs = _string_list(data.get("paragraphs"))
+        letter = str(data.get("cover_letter") or "").strip()
+        if paragraphs and not letter:
+            letter = "\n\n".join(paragraphs)
+        if letter and not paragraphs:
+            paragraphs = [part.strip() for part in letter.split("\n\n") if part.strip()]
+        if not letter:
+            raise ModelOutputError("The model returned an empty cover letter.")
+        data["paragraphs"] = paragraphs
+        data["cover_letter"] = letter
     if schema_name == "linkedin" and "experience_bullets" in data:
         data["experience_bullets"] = _string_list(data.get("experience_bullets"))
     return data

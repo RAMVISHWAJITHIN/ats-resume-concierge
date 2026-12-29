@@ -475,7 +475,7 @@ def render_docx(
             family,
             size,
             color if block.kind == "name" else TEXT_COLOR,
-            bold=block.kind in {"name", "cover_signname"} or any(run.bold for run in block.runs),
+            bold=block.kind in {"name", "cover_signname"},
             italic=block.kind == "secondary",
         )
         if block.kind == "rule":
