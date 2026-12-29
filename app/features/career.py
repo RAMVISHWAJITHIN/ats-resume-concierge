@@ -1,0 +1,256 @@
+"""Integrated career features grounded in the uploaded resume."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.analysis.jd_analyzer import analyze_job_description
+from app.parsing.resume_parser import resume_to_markdown
+from app.pipeline.tailor import deterministic_tailor
+from app.prompts import (
+    CHAT_SYSTEM,
+    COVER_LETTER_SYSTEM,
+    INTERVIEW_SYSTEM,
+    LINKEDIN_SYSTEM,
+    SUMMARY_SYSTEM,
+)
+from app.providers.base import LLMProvider
+from app.schemas import ResumeDocument
+from app.scoring.ats import VAGUE_PHRASES, score_resume
+from app.security.injection import wrap_untrusted
+from app.validation.claims import validate_claims
+
+
+def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
+    markdown = resume_to_markdown(resume)
+    generic_jd = "Required: communication. Preferred: collaboration."
+    score = score_resume(markdown, generic_jd, resume=resume)
+    vague = [phrase for phrase in VAGUE_PHRASES if phrase in resume.raw_text.lower()]
+    missing = []
+    if not resume.contact.email:
+        missing.append("email")
+    if not resume.experience:
+        missing.append("experience section")
+    if not resume.technical_skills:
+        missing.append("skills section")
+    if not resume.education:
+        missing.append("education section")
+    return {
+        "resume": resume.model_dump(),
+        "markdown": markdown,
+        "structure_score": score.subscores.formatting,
+        "vague_language": vague,
+        "missing_sections": missing,
+        "warnings": resume.warnings,
+        "extraction_confidence": resume.extraction_confidence,
+        "recommendations": [
+            "Use standard headings such as Experience, Education, and Skills.",
+            "Keep a single-column layout with clear dates.",
+            *(["Replace vague phrases with specific evidence."] if vague else []),
+            *(["Add missing sections if they apply: " + ", ".join(missing)] if missing else []),
+        ],
+    }
+
+
+def match_jobs(resume: ResumeDocument, job_descriptions: list[str]) -> dict[str, Any]:
+    results = []
+    markdown = resume_to_markdown(resume)
+    for index, jd_text in enumerate(job_descriptions):
+        jd = analyze_job_description(jd_text)
+        score = score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
+        results.append(
+            {
+                "index": index,
+                "title": jd.title,
+                "seniority": jd.seniority,
+                "score": score.model_dump(),
+                "missing_required": score.missing_required,
+            }
+        )
+    results.sort(key=lambda item: item["score"]["total"], reverse=True)
+    return {"matches": results}
+
+
+def skills_gap(resume: ResumeDocument, jd_text: str) -> dict[str, Any]:
+    jd = analyze_job_description(jd_text)
+    markdown = resume_to_markdown(resume)
+    score = score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
+    missing = score.missing_required + score.missing_preferred
+    priorities = []
+    for skill in missing:
+        priorities.append(
+            {
+                "skill": skill,
+                "priority": "high" if skill in score.missing_required else "medium",
+                "note": "This skill is not evidenced on the resume. Learn it before claiming it.",
+            }
+        )
+    return {
+        "matched_required": score.matched_required,
+        "missing": missing,
+        "learning_priorities": priorities,
+        "disclaimer": "Missing skills are not added to the resume. This list is for learning, not keyword stuffing.",
+    }
+
+
+def enhance_bullets(resume: ResumeDocument) -> dict[str, Any]:
+    tailored = deterministic_tailor(resume, analyze_job_description(resume.raw_text[:500] or "role"))
+    return {
+        "markdown": tailored.markdown,
+        "changes": [change.model_dump() for change in tailored.changes],
+        "follow_up_questions": tailored.follow_up_questions,
+        "validation_issues": [issue.model_dump() for issue in tailored.validation_issues],
+    }
+
+
+async def generate_summary(resume: ResumeDocument, provider: LLMProvider | None) -> dict[str, Any]:
+    if provider is None:
+        skills = ", ".join(resume.technical_skills[:8])
+        role = resume.experience[0].title if resume.experience else "professional"
+        summary = f"{role} with experience in {skills}." if skills else f"{role}."
+        if resume.summary:
+            summary = resume.summary
+        return {"summary": summary, "llm_used": False, "evidence": [resume.summary or role]}
+    payload = await provider.generate_json(
+        system=SUMMARY_SYSTEM,
+        user=wrap_untrusted("resume", resume.raw_text) + "\nReturn JSON: {summary, evidence}.",
+        schema_name="summary",
+    )
+    summary = str(payload.get("summary") or resume.summary)
+    issues = validate_claims(resume, summary)
+    if any(issue.severity == "block" for issue in issues):
+        summary = resume.summary or summary
+    return {"summary": summary, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}
+
+
+async def generate_cover_letter(
+    resume: ResumeDocument,
+    jd_text: str,
+    provider: LLMProvider | None,
+) -> dict[str, Any]:
+    jd = analyze_job_description(jd_text)
+    name = resume.contact.name or "Candidate"
+    role = jd.title or "the role"
+    evidenced = ", ".join(resume.technical_skills[:6]) or "the experience listed on my resume"
+    fallback = (
+        f"Dear Hiring Manager,\n\n"
+        f"I am applying for {role}. My background includes {evidenced}. "
+        f"The attached resume lists the employers, projects, and education I can discuss in detail.\n\n"
+        f"Thank you for your consideration.\n{name}\n"
+    )
+    if provider is None:
+        return {"cover_letter": fallback, "llm_used": False, "validation_issues": []}
+    payload = await provider.generate_json(
+        system=COVER_LETTER_SYSTEM,
+        user="\n\n".join(
+            [
+                wrap_untrusted("resume", resume.raw_text),
+                wrap_untrusted("job_description", jd_text),
+                "Return JSON: {cover_letter}.",
+            ]
+        ),
+        schema_name="cover_letter",
+    )
+    letter = str(payload.get("cover_letter") or fallback)
+    issues = validate_claims(resume, letter)
+    if any(issue.severity == "block" for issue in issues):
+        letter = fallback
+    return {
+        "cover_letter": letter,
+        "llm_used": True,
+        "validation_issues": [issue.model_dump() for issue in issues],
+    }
+
+
+async def interview_prep(
+    resume: ResumeDocument,
+    jd_text: str,
+    provider: LLMProvider | None,
+) -> dict[str, Any]:
+    jd = analyze_job_description(jd_text)
+    questions = {
+        "technical": [
+            f"Walk through a project where you used {skill}."
+            for skill in resume.technical_skills[:4]
+        ]
+        or ["Describe a technical problem you solved using tools listed on your resume."],
+        "behavioral": [
+            "Tell me about a time you handled a difficult stakeholder situation.",
+            "Describe a mistake you made and what you changed afterward.",
+        ],
+        "project": [
+            f"What was your specific contribution to {project.name}?"
+            for project in resume.projects[:3]
+        ]
+        or ["Pick one resume project and explain the problem, your actions, and the outcome."],
+        "role": [
+            f"Why are you a fit for {jd.title or 'this role'} based on your actual experience?",
+            "Which required skills do you already have, and which are you still learning?",
+        ],
+        "frameworks": [
+            "Use STAR: Situation, Task, Action, Result — only with results you can evidence.",
+            "If you lack a metric, describe scope and outcome qualitatively rather than inventing a number.",
+        ],
+    }
+    if provider is None:
+        return {"questions": questions, "llm_used": False}
+    payload = await provider.generate_json(
+        system=INTERVIEW_SYSTEM,
+        user="\n\n".join(
+            [
+                wrap_untrusted("resume", resume.raw_text),
+                wrap_untrusted("job_description", jd_text),
+                "Return JSON: {technical, behavioral, project, role, frameworks}.",
+            ]
+        ),
+        schema_name="interview",
+    )
+    return {"questions": payload, "llm_used": True}
+
+
+async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None) -> dict[str, Any]:
+    headline = resume.experience[0].title if resume.experience else (resume.contact.name or "Professional")
+    about = resume.summary or resume_to_markdown(resume)[:800]
+    if provider is None:
+        return {"headline": headline, "about": about, "llm_used": False}
+    payload = await provider.generate_json(
+        system=LINKEDIN_SYSTEM,
+        user=wrap_untrusted("resume", resume.raw_text) + "\nReturn JSON: {headline, about, experience_bullets}.",
+        schema_name="linkedin",
+    )
+    blob = " ".join(str(payload.get(key, "")) for key in ["headline", "about"])
+    issues = validate_claims(resume, blob)
+    if any(issue.severity == "block" for issue in issues):
+        return {"headline": headline, "about": about, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}
+    payload["llm_used"] = True
+    return payload
+
+
+async def resume_chat(
+    resume: ResumeDocument,
+    question: str,
+    provider: LLMProvider | None,
+) -> dict[str, Any]:
+    if provider is None:
+        # Deterministic grounded answer without inventing content.
+        lowered = question.lower()
+        if "skill" in lowered:
+            answer = "Skills listed on the resume: " + (", ".join(resume.technical_skills) or "none extracted") + "."
+        elif "experience" in lowered or "work" in lowered:
+            roles = [f"{job.title} at {job.employer}".strip() for job in resume.experience]
+            answer = "Experience extracted from the resume: " + ("; ".join(roles) or "none extracted") + "."
+        else:
+            answer = (
+                "Gemini is not configured, so I can only answer from extracted resume fields. "
+                f"Name: {resume.contact.name or 'unknown'}. "
+                f"Sections found: experience={len(resume.experience)}, projects={len(resume.projects)}."
+            )
+        return {"answer": answer, "llm_used": False}
+    text = await provider.generate_text(
+        system=CHAT_SYSTEM,
+        user=wrap_untrusted("resume", resume.raw_text) + "\n\nQuestion:\n" + question,
+    )
+    issues = validate_claims(resume, text)
+    if any(issue.severity == "block" for issue in issues):
+        text = "I can only answer from evidence on the uploaded resume. Please rephrase using details that appear there."
+    return {"answer": text, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}

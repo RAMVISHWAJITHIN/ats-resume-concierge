@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+      - name: Install Python deps
+        run: uv sync --all-groups
+      - name: Install frontend deps
+        run: cd frontend && npm install
+      - name: Lint
+        run: uv run ruff check app tests
+      - name: Typecheck
+        run: |
+          uv run ty check app tests
+          cd frontend && npm run typecheck
+      - name: Unit and integration tests
+        run: uv run pytest tests/unit tests/integration tests/eval -q
+      - name: Frontend build
+        run: cd frontend && npm run build
+      - name: Dependency audit
+        # Pillow 13.1.0, which fixes CVE-2026-137940, is not published yet.
+        # The app does not call Pillow ImageMath on untrusted images.
+        run: uv run pip-audit --ignore-vuln CVE-2026-137940

@@ -1,0 +1,284 @@
+"""Deterministic, explainable ATS scoring. The LLM never invents the score."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+from app.analysis.jd_analyzer import analyze_job_description
+from app.config import get_settings
+from app.parsing.resume_parser import parse_resume_text
+from app.schemas import AtsScore, JobDescription, ResumeDocument, ScoreBreakdown
+
+VAGUE_PHRASES = [
+    "hardworking",
+    "team player",
+    "results-driven",
+    "results driven",
+    "dynamic professional",
+    "self-motivated",
+    "self motivated",
+    "passionate individual",
+    "go-getter",
+    "go getter",
+    "responsible for",
+    "worked on",
+    "helped with",
+    "good knowledge of",
+    "familiar with",
+    "excellent communication skills",
+    "detail-oriented",
+    "detail oriented",
+    "highly motivated",
+]
+
+STANDARD_HEADINGS = [
+    "summary",
+    "experience",
+    "education",
+    "skills",
+    "projects",
+    "certifications",
+]
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", text.lower())
+
+
+def _contains_term(haystack: str, term: str) -> bool:
+    pattern = r"(?<![A-Za-z0-9])" + re.escape(term.lower()) + r"(?![A-Za-z0-9])"
+    return re.search(pattern, haystack) is not None
+
+
+def _evidence_blob(resume: ResumeDocument | None, resume_text: str) -> str:
+    if resume is None:
+        return _normalize(resume_text)
+    parts = [
+        resume.raw_text,
+        resume.summary,
+        " ".join(resume.technical_skills),
+        " ".join(resume.soft_skills),
+        " ".join(resume.certifications),
+        " ".join(resume.achievements),
+    ]
+    for job in resume.experience:
+        parts.extend([job.title, job.employer, job.raw, *job.bullets])
+    for project in resume.projects:
+        parts.extend([project.name, project.description, *project.bullets, *project.technologies])
+    for edu in resume.education:
+        parts.extend([edu.school, edu.credential, edu.field or "", edu.details])
+    return _normalize(" ".join(parts) + " " + resume_text)
+
+
+def _coverage(terms: list[str], evidence: str) -> tuple[float, list[str], list[str]]:
+    if not terms:
+        return 100.0, [], []
+    matched, missing = [], []
+    for term in terms:
+        if _contains_term(evidence, term):
+            matched.append(term)
+        else:
+            missing.append(term)
+    return round(100.0 * len(matched) / len(terms), 2), matched, missing
+
+
+def _experience_score(resume: ResumeDocument, jd: JobDescription, evidence: str) -> float:
+    if not jd.responsibilities and not any(r.kind == "experience" for r in jd.requirements):
+        return 70.0 if resume.experience else 40.0
+    hits = 0
+    total = 0
+    for responsibility in jd.responsibilities:
+        tokens = [tok for tok in re.findall(r"[a-z]{4,}", responsibility.lower()) if tok not in {"with", "that", "this", "from", "your"}]
+        if not tokens:
+            continue
+        total += 1
+        overlap = sum(1 for tok in tokens if tok in evidence)
+        if overlap / len(tokens) >= 0.3:
+            hits += 1
+    years_req = next((r for r in jd.requirements if r.kind == "experience"), None)
+    years_score = 60.0
+    if years_req:
+        needed = int(re.search(r"\d+", years_req.text).group(0)) if re.search(r"\d+", years_req.text) else 0
+        # Count distinct year mentions / roles as a conservative proxy; never invent years.
+        role_count = len(resume.experience)
+        years_score = 100.0 if role_count >= max(1, needed // 3) else (50.0 if role_count else 15.0)
+    resp_score = 100.0 * hits / total if total else 65.0
+    title_bonus = 0.0
+    if jd.title and resume.experience:
+        title_tokens = list(re.findall(r"[a-z]{4,}", jd.title.lower()))
+        titles = " ".join(job.title.lower() for job in resume.experience)
+        if title_tokens and any(tok in titles for tok in title_tokens):
+            title_bonus = 10.0
+    return max(0.0, min(100.0, 0.6 * resp_score + 0.4 * years_score + title_bonus))
+
+
+def _project_score(resume: ResumeDocument, jd: JobDescription, evidence: str) -> float:
+    tech_terms = [r.text for r in jd.requirements if r.kind in {"technical_skill", "language", "framework", "library", "tool", "cloud", "database"}]
+    project_blob = _normalize(
+        " ".join(
+            [p.name + " " + p.description + " " + " ".join(p.bullets) for p in resume.projects]
+            + resume.achievements
+        )
+    )
+    if not resume.projects and not resume.achievements:
+        return 35.0 if resume.experience else 15.0
+    if not tech_terms:
+        return 70.0
+    matched = sum(1 for term in tech_terms if _contains_term(project_blob or evidence, term))
+    return round(100.0 * matched / len(tech_terms), 2)
+
+
+def _education_score(resume: ResumeDocument, jd: JobDescription) -> float:
+    edu_reqs = [r for r in jd.requirements if r.kind in {"education", "certification"}]
+    if not edu_reqs:
+        return 100.0 if resume.education or resume.certifications else 80.0
+    blob = _normalize(
+        " ".join(
+            [e.credential + " " + e.school + " " + (e.field or "") + " " + e.details for e in resume.education]
+            + resume.certifications
+        )
+    )
+    hits = 0
+    for req in edu_reqs:
+        tokens = list(re.findall(r"[a-z]{3,}", req.text.lower()))
+        if any(tok in blob for tok in tokens):
+            hits += 1
+    return round(100.0 * hits / len(edu_reqs), 2)
+
+
+def _formatting_score(resume_text: str, resume: ResumeDocument) -> tuple[float, list[str], list[str], list[str]]:
+    text = resume_text
+    lowered = _normalize(text)
+    score = 40.0
+    if resume.contact.email or resume.contact.phone:
+        score += 10
+    headings_found = sum(1 for heading in STANDARD_HEADINGS if heading in lowered)
+    score += min(20.0, headings_found * 4)
+    bullets = len(re.findall(r"(?m)^\s*[-*•]", text))
+    if bullets >= 3:
+        score += 10
+    if re.search(r"\b(19|20)\d{2}\b", text):
+        score += 8
+    if "|" in text and text.count("|") > 12:
+        score -= 8  # table-like layout
+    if len(text) > 12000:
+        score -= 6
+
+    vague = [phrase for phrase in VAGUE_PHRASES if phrase in lowered]
+    score -= min(15.0, len(vague) * 3)
+
+    words = re.findall(r"[A-Za-z]{5,}", text.lower())
+    counts = Counter(words)
+    repeated = [word for word, count in counts.most_common(8) if count >= 6 and word not in {"experience", "skills"}]
+
+    weak = []
+    for line in text.splitlines():
+        stripped = re.sub(r"^\s*[-*•]\s*", "", line).strip()
+        if stripped and any(stripped.lower().startswith(prefix) for prefix in ["worked on", "helped", "responsible for", "assisted"]):
+            weak.append(stripped)
+
+    return max(0.0, min(100.0, score)), weak, vague, repeated
+
+
+def score_resume(
+    resume_text: str,
+    jd_text: str,
+    *,
+    resume: ResumeDocument | None = None,
+    jd: JobDescription | None = None,
+    source_resume: ResumeDocument | None = None,
+    weights: dict[str, float] | None = None,
+) -> AtsScore:
+    """Score a resume against a job description.
+
+    Qualification components only credit skills evidenced in `source_resume`
+    when provided. Unsupported keywords added later cannot raise that score.
+    Formatting is scored separately from keywords.
+    """
+    settings = get_settings()
+    weights = weights or settings.ats_weights()
+    parsed_resume = resume or parse_resume_text(resume_text)
+    parsed_jd = jd or analyze_job_description(jd_text)
+    evidence_source = source_resume or parsed_resume
+    evidence = _evidence_blob(evidence_source, evidence_source.raw_text or resume_text)
+
+    required_terms = [r.text for r in parsed_jd.requirements if r.category == "mandatory" and r.stated]
+    preferred_terms = [r.text for r in parsed_jd.requirements if r.category == "preferred" and r.stated]
+    tech_terms = [
+        r.text
+        for r in parsed_jd.requirements
+        if r.stated and r.kind in {"technical_skill", "language", "framework", "library", "database", "cloud", "tool"}
+    ]
+
+    required_coverage, matched_required, missing_required = _coverage(required_terms, evidence)
+    preferred_coverage, matched_preferred, missing_preferred = _coverage(preferred_terms, evidence)
+    tech_coverage, _, missing_tech = _coverage(tech_terms, evidence)
+
+    experience = _experience_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
+    projects = _project_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
+    education = _education_score(parsed_resume if source_resume is None else source_resume, parsed_jd)
+    formatting, weak, vague, repeated = _formatting_score(resume_text, parsed_resume)
+
+    subscores = ScoreBreakdown(
+        required_keywords=required_coverage,
+        technical_skills=tech_coverage,
+        experience=round(experience, 2),
+        projects=projects,
+        education=education,
+        formatting=round(formatting, 2),
+    )
+    total = (
+        subscores.required_keywords * weights["required_keywords"]
+        + subscores.technical_skills * weights["technical_skills"]
+        + subscores.experience * weights["experience"]
+        + subscores.projects * weights["projects"]
+        + subscores.education * weights["education"]
+        + subscores.formatting * weights["formatting"]
+    ) / 100.0
+    total = round(max(0.0, min(100.0, total)), 2)
+
+    qualification = (
+        subscores.required_keywords * weights["required_keywords"]
+        + subscores.technical_skills * weights["technical_skills"]
+        + subscores.experience * weights["experience"]
+        + subscores.projects * weights["projects"]
+        + subscores.education * weights["education"]
+    ) / max(1.0, (100.0 - weights["formatting"]))
+    qualification = round(max(0.0, min(100.0, qualification)), 2)
+
+    recommendations: list[str] = []
+    if missing_required:
+        recommendations.append(
+            "Required items not evidenced on the resume: " + ", ".join(missing_required[:8]) + "."
+        )
+    if missing_tech:
+        recommendations.append(
+            "Do not add missing skills unless you actually have them. Gaps: " + ", ".join(missing_tech[:8]) + "."
+        )
+    if vague:
+        recommendations.append("Replace vague phrasing with specific, evidenced statements.")
+    if weak:
+        recommendations.append("Rewrite weak bullets that start with phrases like 'worked on' or 'responsible for'.")
+    if total < 90:
+        recommendations.append(
+            "A 90+ estimate is only realistic when the resume already evidences the role's real requirements."
+        )
+    recommendations.append(AtsScore.model_fields["disclaimer"].default)
+
+    return AtsScore(
+        total=total,
+        qualification_total=qualification,
+        weights=weights,
+        subscores=subscores,
+        required_coverage=required_coverage,
+        preferred_coverage=preferred_coverage,
+        matched_required=matched_required,
+        missing_required=missing_required,
+        matched_preferred=matched_preferred,
+        missing_preferred=missing_preferred,
+        weak_bullets=weak[:12],
+        vague_language=vague,
+        repeated_words=repeated,
+        recommendations=recommendations,
+    )
