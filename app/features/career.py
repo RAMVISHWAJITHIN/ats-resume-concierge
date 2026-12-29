@@ -287,28 +287,80 @@ async def interview_prep(
     provider: LLMProvider | None,
 ) -> dict[str, Any]:
     jd = analyze_job_description(jd_text)
+    skills = resume.technical_skills[:4]
+    evidence = resume.experience[0].bullets[:2] if resume.experience else []
     questions = {
         "technical": [
-            f"Walk through a project where you used {skill}."
-            for skill in resume.technical_skills[:4]
+            {
+                "question": f"Walk through a project where you used {skill}.",
+                "why": f"The resume lists {skill}, so the interviewer can check how you applied it.",
+                "answer_points": [
+                    f"Name the project or role on your resume that used {skill}.",
+                    *(evidence[:1] or ["Describe the problem, your actions, and the outcome using only resume facts."]),
+                ],
+            }
+            for skill in skills
         ]
-        or ["Describe a technical problem you solved using tools listed on your resume."],
+        or [
+            {
+                "question": "Describe a technical problem you solved using tools listed on your resume.",
+                "why": "This checks whether listed tools were used in real work.",
+                "answer_points": ["Use a tool already named on the resume.", "Do not invent a metric."],
+            }
+        ],
         "behavioral": [
-            "Tell me about a time you handled a difficult stakeholder situation.",
-            "Describe a mistake you made and what you changed afterward.",
+            {
+                "question": "Tell me about a time you handled a difficult stakeholder situation.",
+                "why": "Behavioral questions check judgment using situations you can evidence.",
+                "answer_points": ["Use a real situation from your experience.", "Keep the outcome factual."],
+            },
+            {
+                "question": "Describe a mistake you made and what you changed afterward.",
+                "why": "This checks ownership and learning without requiring invented results.",
+                "answer_points": ["Choose a real example.", "Describe the change you made."],
+            },
         ],
         "project": [
-            f"What was your specific contribution to {project.name}?"
+            {
+                "question": f"What was your specific contribution to {project.name}?",
+                "why": f"The resume includes the project {project.name}.",
+                "answer_points": project.bullets[:2] or [project.description or "Describe only the work listed for this project."],
+            }
             for project in resume.projects[:3]
         ]
-        or ["Pick one resume project and explain the problem, your actions, and the outcome."],
+        or [
+            {
+                "question": "Pick one resume project and explain the problem, your actions, and the outcome.",
+                "why": "Project questions check ownership of work already listed.",
+                "answer_points": ["Stay within the project description on the resume."],
+            }
+        ],
         "role": [
-            f"Why are you a fit for {jd.title or 'this role'} based on your actual experience?",
-            "Which required skills do you already have, and which are you still learning?",
+            {
+                "question": f"Why are you a fit for {jd.title or 'this role'} based on your actual experience?",
+                "why": "This checks alignment between the job description and resume evidence.",
+                "answer_points": [
+                    resume.summary or "Use the summary and experience already on the resume.",
+                    *([f"Relevant listed skills: {', '.join(skills[:3])}."] if skills else []),
+                ],
+            },
+            {
+                "question": "Which required skills do you already have, and which are you still learning?",
+                "why": "This separates evidenced skills from gaps.",
+                "answer_points": ["Only claim skills that appear on the resume.", "Name gaps honestly."],
+            },
         ],
         "frameworks": [
-            "Use STAR: Situation, Task, Action, Result — only with results you can evidence.",
-            "If you lack a metric, describe scope and outcome qualitatively rather than inventing a number.",
+            {
+                "question": "Use STAR: Situation, Task, Action, Result — only with results you can evidence.",
+                "why": "A shared structure keeps answers specific.",
+                "answer_points": ["Situation and task from a real role.", "Result only if the resume already states it."],
+            },
+            {
+                "question": "If you lack a metric, describe scope and outcome qualitatively rather than inventing a number.",
+                "why": "This prevents unsupported claims.",
+                "answer_points": ["Describe scope from the resume.", "Do not invent percentages or revenue."],
+            },
         ],
     }
     if provider is None:
@@ -319,7 +371,7 @@ async def interview_prep(
             [
                 wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
                 wrap_untrusted("job_description", jd_text),
-                "Return JSON: {technical, behavioral, project, role, frameworks}.",
+                "Return JSON: {technical, behavioral, project, role, frameworks}. Each item may be a string or {question, why, answer_points}.",
             ]
         ),
         schema_name="interview",

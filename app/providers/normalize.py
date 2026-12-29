@@ -7,6 +7,28 @@ from typing import Any
 from app.providers.base import ModelOutputError
 
 
+def _interview_list(value: Any) -> list[Any]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if not isinstance(value, list):
+        return []
+    items: list[Any] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            items.append(item.strip())
+        elif isinstance(item, dict):
+            question = item.get("question") or item.get("text") or item.get("prompt")
+            if isinstance(question, str) and question.strip():
+                items.append(
+                    {
+                        "question": question.strip(),
+                        "why": str(item.get("why") or item.get("reason") or "").strip(),
+                        "answer_points": _string_list(item.get("answer_points") or item.get("points") or []),
+                    }
+                )
+    return items
+
+
 def _string_list(value: Any) -> list[str]:
     if isinstance(value, str) and value.strip():
         return [value.strip()]
@@ -45,7 +67,7 @@ def _role_list(value: Any) -> list[dict[str, Any]]:
 def normalize_model_payload(schema_name: str, data: Any) -> dict[str, Any]:
     if isinstance(data, list):
         if schema_name == "interview":
-            data = {"technical": _string_list(data)}
+            data = {"technical": _interview_list(data)}
         elif schema_name in {"enhance_bullets", "tailored_resume"}:
             data = {"experience": _role_list(data)}
         elif schema_name == "summary" and data and isinstance(data[0], str):
@@ -65,7 +87,7 @@ def normalize_model_payload(schema_name: str, data: Any) -> dict[str, Any]:
     if schema_name == "interview":
         for key in ["technical", "behavioral", "project", "role", "frameworks"]:
             if key in data:
-                data[key] = _string_list(data.get(key))
+                data[key] = _interview_list(data.get(key))
         if not any(data.get(key) for key in ["technical", "behavioral", "project", "role", "frameworks"]):
             raise ModelOutputError("The model returned no usable interview questions.")
     if schema_name == "summary" and not str(data.get("summary") or "").strip():

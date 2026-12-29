@@ -70,11 +70,11 @@ SCHEMAS: dict[str, dict[str, Any]] = {
     "interview": {
         "type": "object",
         "properties": {
-            "technical": {"type": "array", "items": {"type": "string"}},
-            "behavioral": {"type": "array", "items": {"type": "string"}},
-            "project": {"type": "array", "items": {"type": "string"}},
-            "role": {"type": "array", "items": {"type": "string"}},
-            "frameworks": {"type": "array", "items": {"type": "string"}},
+            "technical": {"type": "array"},
+            "behavioral": {"type": "array"},
+            "project": {"type": "array"},
+            "role": {"type": "array"},
+            "frameworks": {"type": "array"},
         },
     },
     "linkedin": {

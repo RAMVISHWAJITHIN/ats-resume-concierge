@@ -123,7 +123,8 @@ def test_docx_has_bullets_and_single_education_date() -> None:
     data = generate_docx(resume)
     document = Document(BytesIO(data))
     text = "\n".join(p.text for p in document.paragraphs)
-    assert "• Developed APIs." in text
+    assert "Developed APIs." in text
+    assert "•" in text
     assert text.count("2018") == 1
 
 

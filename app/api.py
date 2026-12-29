@@ -34,8 +34,11 @@ from app.generation.documents import (
     generate_docx,
     generate_pdf,
     markdown_to_plain,
+    preview_cover_letter,
+    preview_resume,
 )
-from app.generation.templates import list_templates
+from app.generation.previews import sample_pdf, sample_png
+from app.generation.templates import TEMPLATES, list_templates
 from app.parsing.resume_parser import resume_to_markdown
 from app.pipeline.jobs import jobs
 from app.pipeline.orchestrator import (
@@ -65,13 +68,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             return JSONResponse({"detail": "Request body is too large."}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'"
+            "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; "
+            "frame-src 'self' blob:; object-src 'self' blob:; img-src 'self' data: blob:"
         )
         if settings.environment != "development":
             response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
@@ -104,12 +108,20 @@ class ExportIn(BaseModel):
     resume: dict[str, Any]
     template_id: str = "professional_classic"
     format: str = "pdf"
+    page_size: str = "letter"
 
 
 class CoverExportIn(BaseModel):
     text: str
     name: str | None = None
     format: str = "pdf"
+    resume: dict[str, Any] | None = None
+    page_size: str = "letter"
+    recipient_name: str | None = None
+    recipient_title: str | None = None
+    organization: str | None = None
+    address: str | None = None
+    subject: str | None = None
 
 
 def _provider_or_none():
@@ -212,6 +224,36 @@ def create_app() -> FastAPI:
     @app.get("/api/templates")
     async def templates() -> dict[str, Any]:
         return {"templates": list_templates()}
+
+    @app.get("/api/templates/{template_id}/preview.png")
+    async def template_preview_png(request: Request, template_id: str) -> Response:
+        limiter.check(request)
+        if template_id not in TEMPLATES:
+            raise HTTPException(status_code=404, detail="Unknown template.")
+        try:
+            data = sample_png(template_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="Template preview is unavailable.") from exc
+        return Response(
+            data,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @app.get("/api/templates/{template_id}/sample.pdf")
+    async def template_sample_pdf(request: Request, template_id: str) -> Response:
+        limiter.check(request)
+        if template_id not in TEMPLATES:
+            raise HTTPException(status_code=404, detail="Unknown template.")
+        data = sample_pdf(template_id)
+        return Response(
+            data,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f"attachment; filename={template_id}-sample.pdf",
+                "Cache-Control": "public, max-age=3600",
+            },
+        )
 
     @app.post("/api/parse")
     async def parse_resume(
@@ -405,11 +447,12 @@ def create_app() -> FastAPI:
 
         resume = sanitize_resume(_strip_doc_placeholders(ResumeDocument.model_validate(payload.resume)))
         fmt = payload.format.lower()
+        page_size = payload.page_size if payload.page_size in {"letter", "a4"} else "letter"
         if fmt == "pdf":
-            data = generate_pdf(resume, payload.template_id)
+            data = generate_pdf(resume, payload.template_id, page_size)
             return Response(data, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=resume.pdf"})
         if fmt == "docx":
-            data = generate_docx(resume, payload.template_id)
+            data = generate_docx(resume, payload.template_id, page_size)
             return Response(
                 data,
                 media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -424,23 +467,72 @@ def create_app() -> FastAPI:
     @app.post("/api/export-cover-letter")
     async def export_cover(request: Request, payload: CoverExportIn) -> Response:
         limiter.check(request)
+        resume = ResumeDocument.model_validate(payload.resume) if payload.resume else None
+        page_size = payload.page_size if payload.page_size in {"letter", "a4"} else "letter"
+        kwargs = {
+            "resume": resume,
+            "page_size": page_size,
+            "recipient_name": payload.recipient_name,
+            "recipient_title": payload.recipient_title,
+            "organization": payload.organization,
+            "address": payload.address,
+            "subject": payload.subject,
+        }
         if payload.format == "docx":
-            data = generate_cover_letter_docx(payload.text, payload.name)
+            data = generate_cover_letter_docx(payload.text, payload.name, **kwargs)
             return Response(
                 data,
                 media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 headers={"Content-Disposition": "attachment; filename=cover-letter.docx"},
             )
-        data = generate_cover_letter_pdf(payload.text, payload.name)
+        data = generate_cover_letter_pdf(payload.text, payload.name, **kwargs)
         return Response(data, media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=cover-letter.pdf"})
+
+    @app.post("/api/preview")
+    async def preview(request: Request, payload: ExportIn) -> dict[str, Any]:
+        limiter.check(request)
+        from app.pipeline.tailor import _strip_doc_placeholders
+        from app.security.sanitize import sanitize_resume
+
+        resume = sanitize_resume(_strip_doc_placeholders(ResumeDocument.model_validate(payload.resume)))
+        page_size = payload.page_size if payload.page_size in {"letter", "a4"} else "letter"
+        result = preview_resume(resume, payload.template_id, page_size)
+        return {
+            "page_count": result["page_count"],
+            "validation": result["validation"],
+            "template_id": payload.template_id,
+            "pdf_base64": base64.b64encode(result["pdf"]).decode("ascii"),
+        }
+
+    @app.post("/api/preview-cover-letter")
+    async def preview_cover(request: Request, payload: CoverExportIn) -> dict[str, Any]:
+        limiter.check(request)
+        resume = ResumeDocument.model_validate(payload.resume) if payload.resume else None
+        result = preview_cover_letter(
+            payload.text,
+            payload.name,
+            resume=resume,
+            page_size=payload.page_size if payload.page_size in {"letter", "a4"} else "letter",
+            recipient_name=payload.recipient_name,
+            recipient_title=payload.recipient_title,
+            organization=payload.organization,
+            address=payload.address,
+            subject=payload.subject,
+        )
+        return {
+            "page_count": result["page_count"],
+            "validation": result["validation"],
+            "pdf_base64": base64.b64encode(result["pdf"]).decode("ascii"),
+        }
 
     @app.post("/api/export-json")
     async def export_json(payload: ExportIn) -> dict[str, Any]:
         from app.security.sanitize import sanitize_resume
 
         resume = sanitize_resume(ResumeDocument.model_validate(payload.resume))
-        pdf = generate_pdf(resume, payload.template_id)
-        docx = generate_docx(resume, payload.template_id)
+        page_size = payload.page_size if payload.page_size in {"letter", "a4"} else "letter"
+        pdf = generate_pdf(resume, payload.template_id, page_size)
+        docx = generate_docx(resume, payload.template_id, page_size)
         return {
             "markdown": resume_to_markdown(resume),
             "pdf_base64": base64.b64encode(pdf).decode("ascii"),
