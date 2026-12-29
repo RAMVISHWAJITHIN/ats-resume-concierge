@@ -199,6 +199,27 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
     return items
 
 
+def _normalize_project_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip().lower().rstrip(".")
+
+
+def _dedupe_projects(projects: list[ProjectItem]) -> list[ProjectItem]:
+    cleaned: list[ProjectItem] = []
+    for project in projects:
+        description = _normalize_project_text(project.description)
+        bullets: list[str] = []
+        for bullet in project.bullets:
+            lowered = _normalize_project_text(bullet)
+            if description and lowered == description:
+                continue
+            if any(lowered == _normalize_project_text(existing) for existing in bullets):
+                continue
+            bullets.append(bullet)
+        project.bullets = bullets
+        cleaned.append(project)
+    return cleaned
+
+
 def _parse_projects(block: str) -> list[ProjectItem]:
     if not block.strip():
         return []
@@ -284,7 +305,7 @@ def parse_resume_text(
     contact = _parse_contact(preamble, text)
     technical, soft = _split_skills(sections.get("skills", ""))
     experience = _parse_experience(sections.get("experience", ""))
-    projects = _parse_projects(sections.get("projects", ""))
+    projects = _dedupe_projects(_parse_projects(sections.get("projects", "")))
     education = _parse_education(sections.get("education", ""))
     certifications = [
         item for item in _lines_as_list(sections.get("certifications", "")) if is_real_certification(item)

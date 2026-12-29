@@ -21,9 +21,11 @@ class AgentConfig(BaseSettings):
     # Gemini
     google_api_key: str = Field(default="", alias="GOOGLE_API_KEY")
     model: str = Field(default="gemini-3.5-flash-lite", alias="GEMINI_MODEL")
-    gemini_fallback_model: str = Field(default="", alias="GEMINI_FALLBACK_MODEL")
+    gemini_fallback_model: str = Field(default="gemini-flash-lite-latest", alias="GEMINI_FALLBACK_MODEL")
     gemini_timeout_seconds: float = Field(default=60.0, alias="GEMINI_TIMEOUT_SECONDS")
     gemini_max_retries: int = Field(default=3, alias="GEMINI_MAX_RETRIES")
+    groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
+    groq_model: str = Field(default="openai/gpt-oss-20b", alias="GROQ_MODEL")
 
     # Product
     app_name: str = "ATS Resume Concierge"
@@ -64,6 +66,10 @@ class AgentConfig(BaseSettings):
     @property
     def gemini_configured(self) -> bool:
         return bool(self.google_api_key.strip())
+
+    @property
+    def groq_configured(self) -> bool:
+        return bool(self.groq_api_key.strip())
 
     @property
     def cors_origin_list(self) -> list[str]:

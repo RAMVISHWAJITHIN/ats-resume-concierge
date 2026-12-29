@@ -4,7 +4,7 @@ All routes are unauthenticated. Abuse protection is IP rate limiting and size li
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | Health check |
+| GET | `/api/health` | Health check, including `last_ai_error`, `last_ai_ok_at`, `groq_configured`, and provider order |
 | GET | `/api/meta` | Product metadata and templates |
 | POST | `/api/parse` | Parse a resume file or text |
 | POST | `/api/parse-jd` | Parse a job description |

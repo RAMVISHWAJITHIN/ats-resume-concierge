@@ -170,6 +170,8 @@ async def optimize_resume(
         "llm_used": llm_used,
         "llm_notice": llm_notice,
         "used_fallback_model": bool(getattr(provider, "used_fallback", False)) if provider else False,
+        "ai_provider": getattr(provider, "name", None) if llm_used and provider else None,
+        "ai_model": getattr(provider, "model", None) if llm_used and provider else None,
         "template_id": template_id,
         "disclaimer": optimized_score.disclaimer,
     }

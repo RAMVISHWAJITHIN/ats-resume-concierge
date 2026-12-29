@@ -118,6 +118,40 @@ def test_templates_select_optimize_and_export(server: str) -> None:
         browser.close()
 
 
+def test_template_buttons_do_not_overlap(server: str) -> None:
+    from playwright.sync_api import sync_playwright
+
+    widths = [1440, 1024, 768, 375]
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.goto(server + "/templates")
+        page.get_by_role("heading", name="Templates").wait_for()
+        page.locator(".template-card").first.wait_for()
+        for width in widths:
+            page.set_viewport_size({"width": width, "height": 900})
+            cards = page.locator(".template-card")
+            assert cards.count() >= 1
+            for index in range(cards.count()):
+                card = cards.nth(index)
+                use = card.get_by_role("button", name="Use this template")
+                download = card.get_by_role("link", name="Download sample PDF")
+                use_box = use.bounding_box()
+                download_box = download.bounding_box()
+                card_box = card.bounding_box()
+                assert use_box and download_box and card_box
+                overlap = not (
+                    use_box["x"] + use_box["width"] <= download_box["x"]
+                    or download_box["x"] + download_box["width"] <= use_box["x"]
+                    or use_box["y"] + use_box["height"] <= download_box["y"]
+                    or download_box["y"] + download_box["height"] <= use_box["y"]
+                )
+                assert not overlap, f"Template buttons overlap at {width}px"
+                assert use_box["x"] >= card_box["x"] - 1
+                assert download_box["x"] + download_box["width"] <= card_box["x"] + card_box["width"] + 1
+        browser.close()
+
+
 def test_interview_prep_renders_cards(server: str) -> None:
     from playwright.sync_api import sync_playwright
 

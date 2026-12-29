@@ -11,7 +11,12 @@ def test_health(client) -> None:
     data = response.json()
     assert data["status"] == "ok"
     assert "gemini_configured" in data
+    assert "groq_configured" in data
+    assert "providers" in data
+    assert "last_ai_error" in data
+    assert "last_ai_ok_at" in data
     assert "GOOGLE_API_KEY" not in response.text
+    assert "GROQ_API_KEY" not in response.text
 
 
 def test_meta_has_no_secrets(client) -> None:

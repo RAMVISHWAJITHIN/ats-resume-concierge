@@ -58,7 +58,9 @@ See `.env.example` and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 | --- | --- |
 | `GOOGLE_API_KEY` | Server-side Gemini key from [Google AI Studio](https://aistudio.google.com/apikey) |
 | `GEMINI_MODEL` | Gemini model id, default `gemini-3.5-flash-lite` |
-| `GEMINI_FALLBACK_MODEL` | Optional model used if the primary model returns 404 or 503 |
+| `GEMINI_FALLBACK_MODEL` | Second Gemini model used if the primary model fails; default `gemini-flash-lite-latest` |
+| `GROQ_API_KEY` | Optional server-side Groq key used only after every Gemini model fails. Users are never asked for this key. |
+| `GROQ_MODEL` | Groq model id, default `openai/gpt-oss-20b` |
 | `CORS_ORIGINS` | Allowed browser origins |
 | `RATE_LIMIT_PER_MINUTE` | Per-IP request limit |
 
