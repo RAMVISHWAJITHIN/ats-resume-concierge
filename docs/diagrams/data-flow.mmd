@@ -1,3 +1,4 @@
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e5f3ee", "primaryBorderColor": "#0f6e56", "primaryTextColor": "#1f2421", "lineColor": "#0f6e56"}}}%%
 flowchart TB
   Resume["Resume text"]
   JD["Job description"]
@@ -10,3 +11,6 @@ flowchart TB
   JD --> Strip
   Strip --> Model --> Check --> Doc
   Resume --> Check
+
+  classDef node fill:#e5f3ee,stroke:#0f6e56,color:#1f2421
+  class Resume,JD,Strip,Model,Check,Doc node

@@ -1,3 +1,4 @@
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e5f3ee", "primaryBorderColor": "#0f6e56", "primaryTextColor": "#1f2421", "lineColor": "#0f6e56"}}}%%
 flowchart TD
   Upload["Upload or paste resume"]
   Guard["Upload checks and<br/>security checkpoint"]
@@ -10,3 +11,6 @@ flowchart TD
   Render["Template PDF and DOCX"]
 
   Upload --> Guard --> Parse --> JD --> Base --> Tailor --> Claims --> Rescore --> Render
+
+  classDef node fill:#e5f3ee,stroke:#0f6e56,color:#1f2421
+  class Upload,Guard,Parse,JD,Base,Tailor,Claims,Rescore,Render node

@@ -2,7 +2,13 @@
 
 AI-Powered Resume Optimization Platform
 
+Tailors a resume to a job description and returns an explained score and downloadable documents.
+
 Live site: [https://ats-resume-concierge.onrender.com](https://ats-resume-concierge.onrender.com)
+
+Repository: [https://github.com/RAMVISHWAJITHIN/ats-resume-concierge](https://github.com/RAMVISHWAJITHIN/ats-resume-concierge)
+
+Author: Ramvishwajithin Porandla
 
 Documentation v1.0 · 29 December 2026
 
@@ -46,9 +52,7 @@ The application is aimed at people preparing a resume for a specific role who wa
 
 ### Live URL
 
-[https://ats-resume-concierge.onrender.com](https://ats-resume-concierge.onrender.com)
-
-On 29 December 2026, `GET /api/health` on that host returned HTTP 200 with `"status":"ok"`.
+[https://ats-resume-concierge.onrender.com](https://ats-resume-concierge.onrender.com). On 29 December 2026, `GET /api/health` on that host returned HTTP 200 with `"status":"ok"`.
 
 ## 2. Features and Functionality
 
