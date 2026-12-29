@@ -87,6 +87,12 @@ async def optimize_resume(
     llm_used = False
     llm_notice: str | None = None
 
+    if provider is None:
+        llm_notice = (
+            "AI rewriting was unavailable, so the deterministic path ran. "
+            "Results use evidence-preserving wording from your resume."
+        )
+
     if provider is not None:
         try:
             while iterations < settings.max_iterations:
@@ -161,6 +167,7 @@ async def optimize_resume(
             "markdown": markdown,
             "score": optimized_score.model_dump(),
             "changes": [change.model_dump() for change in tailored.changes],
+            "changes_message": _changes_message(tailored.changes, llm_used),
             "follow_up_questions": tailored.follow_up_questions,
             "placeholders": tailored.placeholders,
             "validation_issues": [issue.model_dump() for issue in tailored.validation_issues],
@@ -175,6 +182,18 @@ async def optimize_resume(
         "template_id": template_id,
         "disclaimer": optimized_score.disclaimer,
     }
+
+
+def _changes_message(changes: list[Any], llm_used: bool) -> str:
+    if changes:
+        return ""
+    message = "No wording changes were needed. Your bullets already match the job description."
+    if not llm_used:
+        return (
+            "AI rewriting was unavailable, so the deterministic path ran. "
+            + message
+        )
+    return message
 
 
 def _tailor_user_prompt(resume: ResumeDocument, jd: JobDescription, current_markdown: str) -> str:

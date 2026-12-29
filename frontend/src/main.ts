@@ -466,7 +466,7 @@ function renderResult(): string {
     </section>
     <section class="card" style="margin-top:16px">
       <h2>Review changes</h2>
-      <div class="diff">${changes || "<p>No wording changes were needed.</p>"}</div>
+      <div class="diff">${changes || `<p>${escapeHtml(result.optimized.changes_message || "No wording changes were needed. Your bullets already match the job description.")}</p>`}</div>
       ${(result.optimized.follow_up_questions || []).length ? `<h3>Follow-up questions</h3><ul>${result.optimized.follow_up_questions.map((q: string) => `<li>${escapeHtml(q)}</li>`).join("")}</ul>` : ""}
       <p>
         <button class="btn" data-download="pdf">Download PDF</button>
