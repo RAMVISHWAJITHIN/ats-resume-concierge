@@ -8,17 +8,19 @@ from typing import Any
 
 from app.analysis.jd_analyzer import analyze_job_description
 from app.config import get_settings
-from app.generation.documents import render_markdown
 from app.parsing.extract import extract_upload
 from app.parsing.resume_parser import parse_resume_text, resume_to_markdown
 from app.pipeline.jobs import jobs
-from app.pipeline.tailor import apply_model_tailor, deterministic_tailor
+from app.pipeline.tailor import apply_model_tailor, deterministic_tailor, diff_documents
 from app.prompts import TAILOR_SYSTEM
-from app.providers.base import LLMProvider, ProviderNotConfigured
+from app.providers.base import LLMProvider, ModelUnavailable, ProviderNotConfigured
+from app.providers.gemini import UNAVAILABLE_NOTICE
 from app.schemas import JobDescription, ResumeDocument
-from app.scoring.ats import score_resume
+from app.scoring.ats import score_document
 from app.security.checkpoint import security_checkpoint
+from app.security.guard import guard_resume, guard_text, strip_flagged_sentences
 from app.security.injection import wrap_untrusted
+from app.security.pii import strip_contact_for_model
 from app.security.uploads import ValidatedUpload, validate_upload
 from app.validation.claims import validate_claims
 
@@ -31,7 +33,7 @@ def parse_resume_bytes(filename: str, content: bytes, content_type: str | None =
     checkpoint = security_checkpoint(extraction.text)
     if checkpoint["status"] == "SECURITY_EVENT":
         raise PermissionError(checkpoint["message"])
-    text = checkpoint["clean_text"] or extraction.text
+    text = strip_flagged_sentences(checkpoint["clean_text"] or extraction.text)
     return parse_resume_text(
         text,
         filename=upload.filename,
@@ -47,7 +49,11 @@ def parse_text_document(text: str, filename: str = "resume.txt") -> ResumeDocume
         raise PermissionError(checkpoint["message"])
     if checkpoint["status"] == "WARNING" and not checkpoint["clean_text"]:
         raise ValueError(checkpoint["message"])
-    return parse_resume_text(checkpoint["clean_text"], filename=filename, source_format="txt")
+    return parse_resume_text(
+        strip_flagged_sentences(checkpoint["clean_text"]),
+        filename=filename,
+        source_format="txt",
+    )
 
 
 async def optimize_resume(
@@ -65,22 +71,21 @@ async def optimize_resume(
             jobs.update(job_id, status="running", stage=stage, percent=percent, message=message)
 
     progress("security", 8, "Checking documents for unsafe instructions")
-    jd_check = security_checkpoint(jd_text)
-    if jd_check["status"] == "SECURITY_EVENT":
-        raise PermissionError(jd_check["message"])
-    clean_jd = jd_check["clean_text"] or jd_text
+    resume = guard_resume(resume)
+    clean_jd = guard_text(jd_text)
 
     progress("analyze", 20, "Analyzing the job description")
     jd = analyze_job_description(clean_jd)
 
     progress("baseline", 32, "Scoring the original resume")
     original_markdown = resume_to_markdown(resume)
-    baseline = score_resume(original_markdown, clean_jd, resume=resume, jd=jd, source_resume=resume)
+    baseline = score_document(resume, clean_jd, jd=jd)
 
     progress("tailor", 48, "Tailoring wording to the role without adding new claims")
     tailored = deterministic_tailor(resume, jd)
     iterations = 0
     llm_used = False
+    llm_notice: str | None = None
 
     if provider is not None:
         try:
@@ -100,22 +105,33 @@ async def optimize_resume(
                     candidate.validation_issues = issues
                 tailored = candidate
                 llm_used = True
-                current = score_resume(
-                    tailored.markdown,
-                    clean_jd,
-                    resume=tailored.document,
-                    jd=jd,
-                    source_resume=resume,
-                )
+                llm_notice = getattr(provider, "last_notice", None)
+                current = score_document(tailored.document, clean_jd, jd=jd)
                 if current.total >= settings.target_ats_score:
                     break
                 if current.total <= baseline.total + 0.2 and iterations > 1:
                     break
         except ProviderNotConfigured:
             provider = None
+        except ModelUnavailable as exc:
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "LLM_MODEL_UNAVAILABLE",
+                        "status": exc.status,
+                        "model": exc.model,
+                    }
+                )
+            )
+            tailored = deterministic_tailor(resume, jd)
+            llm_used = False
+            llm_notice = UNAVAILABLE_NOTICE
         except Exception:
             logger.warning(json.dumps({"event": "LLM_TAILOR_FAILED"}))
             tailored = deterministic_tailor(resume, jd)
+            llm_notice = (
+                "Gemini rewriting failed. Results use evidence-preserving wording from your resume."
+            )
 
     progress("validate", 82, "Validating every generated claim against the original resume")
     issues = validate_claims(resume, tailored.markdown)
@@ -124,14 +140,14 @@ async def optimize_resume(
         tailored.validation_issues = issues
 
     progress("score", 90, "Re-scoring the tailored resume")
-    optimized_score = score_resume(
-        tailored.markdown,
-        clean_jd,
-        resume=tailored.document,
-        jd=jd,
-        source_resume=resume,
-    )
-    markdown = render_markdown(tailored.document, template_id)
+    from app.security.sanitize import sanitize_resume
+
+    resume = sanitize_resume(resume)
+    tailored.document = sanitize_resume(tailored.document)
+    tailored.changes = diff_documents(resume, tailored.document)
+    original_markdown = resume_to_markdown(resume)
+    markdown = resume_to_markdown(tailored.document)
+    optimized_score = score_document(tailored.document, clean_jd, jd=jd)
     progress("complete", 100, "Optimization complete")
     return {
         "original": {
@@ -151,6 +167,8 @@ async def optimize_resume(
         "job_description": jd.model_dump(),
         "iterations": iterations,
         "llm_used": llm_used,
+        "llm_notice": llm_notice,
+        "used_fallback_model": bool(getattr(provider, "used_fallback", False)) if provider else False,
         "template_id": template_id,
         "disclaimer": optimized_score.disclaimer,
     }
@@ -159,12 +177,13 @@ async def optimize_resume(
 def _tailor_user_prompt(resume: ResumeDocument, jd: JobDescription, current_markdown: str) -> str:
     return "\n\n".join(
         [
-            wrap_untrusted("resume", resume.raw_text),
+            wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
             wrap_untrusted("job_description", jd.raw_text),
-            "Current draft:\n" + current_markdown,
+            "Current draft:\n" + strip_contact_for_model(current_markdown),
             (
                 "Return JSON with keys: summary, technical_skills, experience "
-                "(list of {title, employer, bullets}), markdown, changes "
+                "(list of {title, employer, bullets}), projects "
+                "(list of {name, bullets}), markdown, changes "
                 "(list of {id, section, original, revised, rationale, evidence}), "
                 "follow_up_questions, placeholders."
             ),

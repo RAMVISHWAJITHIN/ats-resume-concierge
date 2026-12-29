@@ -11,7 +11,10 @@ PASSPORT_RE = re.compile(r"\b(?:passport(?:\s*(?:no|number|#))?[:\s]*)[A-Z0-9]{6
 BANK_RE = re.compile(r"\b(?:routing|account)\s*(?:number|#)?[:\s]*\d{6,17}\b", re.I)
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 PHONE_RE = re.compile(
-    r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
+    r"(?<!\w)(?:"
+    r"\+\d{1,3}[\s.-]*\d{2,5}[\s.-]*\d{3,5}(?:[\s.-]*\d{2,5})?"
+    r"|(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}"
+    r")(?!\w)"
 )
 
 
@@ -54,6 +57,12 @@ def redact_high_risk_pii(text: str) -> str:
         return match.group(0)
 
     return CREDIT_CARD_RE.sub(_card, redacted)
+
+
+def strip_contact_for_model(text: str) -> str:
+    """Remove email and phone before a prompt is sent to Gemini."""
+    redacted = EMAIL_RE.sub("[contact email removed]", text)
+    return PHONE_RE.sub("[contact phone removed]", redacted)
 
 
 def redact_for_logs(text: str) -> str:

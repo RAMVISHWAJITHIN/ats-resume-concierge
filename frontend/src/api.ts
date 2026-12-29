@@ -47,7 +47,13 @@ export async function startOptimize(resume: unknown, jobDescription: string, tem
 }
 
 export async function pollJob(jobId: string): Promise<any> {
-  return parseResponse(await fetch(`${API_BASE}/api/jobs/${jobId}`));
+  const response = await fetch(`${API_BASE}/api/jobs/${jobId}`);
+  if (response.status === 429 || response.status >= 500) {
+    const error = new Error(`transient:${response.status}`) as Error & { transient?: boolean };
+    error.transient = true;
+    throw error;
+  }
+  return parseResponse(response);
 }
 
 export async function postJson(path: string, payload: unknown): Promise<any> {

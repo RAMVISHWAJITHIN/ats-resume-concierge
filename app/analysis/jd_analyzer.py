@@ -109,21 +109,44 @@ def _seniority(text: str) -> str | None:
     return None
 
 
+def _heading_category(line: str) -> RequirementCategory | None:
+    stripped = line.strip().lower().rstrip(":")
+    if not stripped or len(stripped) > 40:
+        return None
+    if PREFERRED_HINTS.search(stripped) and not MANDATORY_HINTS.search(stripped):
+        return "preferred"
+    if re.search(r"responsib|you will|what you", stripped):
+        return "contextual"
+    if MANDATORY_HINTS.search(stripped) or stripped in {"requirements", "qualifications", "must have"}:
+        return "mandatory"
+    return None
+
+
 def _category_for_span(text: str, start: int) -> RequirementCategory:
     line_start = text.rfind("\n", 0, start) + 1
     line_end = text.find("\n", start)
     if line_end == -1:
         line_end = len(text)
     line = text[line_start:line_end]
-    preceding = text[max(0, start - 180) : start]
-    window = preceding + "\n" + line
-    if PREFERRED_HINTS.search(line) or (
-        PREFERRED_HINTS.search(preceding) and not MANDATORY_HINTS.search(line)
-    ):
+    if PREFERRED_HINTS.search(line):
         return "preferred"
-    if MANDATORY_HINTS.search(window):
+    if MANDATORY_HINTS.search(line):
         return "mandatory"
-    return "mandatory"
+    section: RequirementCategory | None = None
+    for raw in text[:line_start].splitlines():
+        heading = _heading_category(raw)
+        if heading:
+            section = heading
+    if section:
+        return section
+    return "contextual"
+
+
+_CATEGORY_RANK = {"mandatory": 4, "preferred": 3, "optional": 2, "contextual": 1}
+
+
+def _strongest_category(categories: list[RequirementCategory]) -> RequirementCategory:
+    return max(categories, key=lambda item: _CATEGORY_RANK[item])
 
 
 def _weight(category: RequirementCategory) -> float:
@@ -137,14 +160,14 @@ def analyze_job_description(text: str) -> JobDescription:
 
     for skill, kind in SKILL_CATALOG.items():
         pattern = r"(?<![A-Za-z0-9])" + re.escape(skill) + r"(?![A-Za-z0-9])"
-        match = re.search(pattern, lowered)
-        if not match:
+        matches = list(re.finditer(pattern, lowered))
+        if not matches:
             continue
         key = skill.lower()
         if key in seen:
             continue
         seen.add(key)
-        category = _category_for_span(text, match.start())
+        category = _strongest_category([_category_for_span(text, match.start()) for match in matches])
         requirements.append(
             Requirement(
                 text=skill,
@@ -156,27 +179,30 @@ def analyze_job_description(text: str) -> JobDescription:
         )
 
     for skill in SOFT_SKILLS:
-        if re.search(r"\b" + re.escape(skill) + r"\b", lowered):
+        matches = list(re.finditer(r"\b" + re.escape(skill) + r"\b", lowered))
+        if matches:
+            category = _strongest_category([_category_for_span(text, match.start()) for match in matches])
             requirements.append(
                 Requirement(
                     text=skill,
-                    category="preferred",
+                    category=category,
                     kind="soft_skill",
-                    weight=0.5,
+                    weight=_weight(category),
                     stated=True,
                 )
             )
 
     edu_match = re.search(
-        r"\b((?:bachelor|master|phd|b\.?s\.?|m\.?s\.?|mba)[^.\n]{0,40})",
+        r"(bachelor(?:'s)?(?:\s+degree)?[^\n]{0,80}|master(?:'s)?(?:\s+degree)?[^\n]{0,80}|b\.?\s*tech[^\n]{0,60}|phd[^\n]{0,40})",
         text,
         re.I,
     )
     if edu_match:
+        edu_text = edu_match.group(1).strip(" .;")
         requirements.append(
             Requirement(
-                text=edu_match.group(1).strip(),
-                category="mandatory" if MANDATORY_HINTS.search(text) else "preferred",
+                text=edu_text,
+                category=_category_for_span(text, edu_match.start()),
                 kind="education",
                 weight=0.8,
                 stated=True,

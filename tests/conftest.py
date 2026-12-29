@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 
 import pytest
 from docx import Document
@@ -153,8 +154,10 @@ def make_scanned_pdf() -> bytes:
 
 
 @pytest.fixture(autouse=True)
-def _reset_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+def _reset_state(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    live = request.node.get_closest_marker("live") is not None
+    if not live or os.getenv("RUN_LIVE_TESTS") != "1":
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     get_settings.cache_clear()
     limiter.reset()
     jobs.reset()

@@ -11,6 +11,8 @@ METRIC_RE = re.compile(
     re.I,
 )
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+LIST_MARKER_RE = re.compile(r"(?m)^\s*\d+[.)]\s+")
+PLACEHOLDER_RE = re.compile(r"\[optional:[^\]]*\]", re.I)
 
 
 def _source_blob(resume: ResumeDocument) -> str:
@@ -23,12 +25,42 @@ def extract_metrics(text: str) -> set[str]:
 
 def extract_numbers(text: str) -> set[str]:
     values = set()
-    for match in re.finditer(r"\b\d+(?:\.\d+)?\b", text):
+    cleaned = LIST_MARKER_RE.sub("", text)
+    for match in re.finditer(r"\b\d+(?:\.\d+)?\b", cleaned):
         token = match.group(0)
         if YEAR_RE.fullmatch(token):
             continue
         values.add(token)
     return values
+
+
+def strip_placeholders(text: str) -> str:
+    cleaned = PLACEHOLDER_RE.sub("", text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def validate_chat_answer(source: ResumeDocument, answer: str) -> list[ClaimIssue]:
+    """Chat may use numbered lists. Only block claims that invent candidate facts."""
+    issues = []
+    source_text = _source_blob(source)
+    for metric in sorted(extract_metrics(answer) - extract_metrics(source.raw_text)):
+        issues.append(
+            ClaimIssue(
+                claim=metric,
+                reason="This metric does not appear in the original resume.",
+                severity="block",
+            )
+        )
+    for marker in ["increased revenue", "reduced latency by", "led a team of"]:
+        if marker in answer.lower() and marker not in source_text:
+            issues.append(
+                ClaimIssue(
+                    claim=marker,
+                    reason="This achievement language is not supported by the original resume.",
+                    severity="block",
+                )
+            )
+    return issues
 
 
 def validate_claims(source: ResumeDocument, generated_text: str) -> list[ClaimIssue]:
@@ -110,6 +142,60 @@ def validate_claims(source: ResumeDocument, generated_text: str) -> list[ClaimIs
                 )
             )
     return issues
+
+
+STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "onto", "over",
+    "under", "about", "after", "before", "during", "while", "their", "them",
+    "they", "have", "has", "had", "was", "were", "been", "being", "are", "is",
+    "a", "an", "of", "to", "in", "on", "by", "or", "as", "at",
+}
+
+
+def _stem(token: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 4:
+            return token[: -len(suffix)]
+    return token
+
+
+def content_tokens(text: str) -> set[str]:
+    return {
+        _stem(token)
+        for token in re.findall(r"[a-z0-9+#.]+", text.lower())
+        if token not in STOPWORDS and len(token) > 2
+    }
+
+
+REWRITE_VERBS = {
+    "develop",
+    "build",
+    "create",
+    "collaborat",
+    "support",
+    "assist",
+    "use",
+    "experience",
+    "maintain",
+    "implement",
+    "design",
+    "write",
+    "lead",
+    "manage",
+}
+
+
+def bullet_is_grounded(source_bullet: str, rewrite: str, resume: ResumeDocument) -> bool:
+    """Reject rewrites that introduce technologies, nouns, or metrics absent from the source."""
+    allowed = content_tokens(source_bullet) | content_tokens(resume.raw_text) | REWRITE_VERBS
+    introduced = content_tokens(rewrite) - allowed
+    if introduced:
+        return False
+    if extract_metrics(rewrite) - extract_metrics(source_bullet) - extract_metrics(resume.raw_text):
+        return False
+    if extract_numbers(rewrite) - extract_numbers(source_bullet) - extract_numbers(resume.raw_text):
+        return False
+    return True
 
 
 def strip_unsupported_metrics(source: ResumeDocument, generated_text: str) -> str:

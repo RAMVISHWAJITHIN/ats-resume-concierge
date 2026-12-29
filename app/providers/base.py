@@ -23,3 +23,16 @@ class LLMProvider(Protocol):
 
 class ProviderNotConfigured(RuntimeError):
     """Raised when Gemini is required but no API key is configured."""
+
+
+class ModelOutputError(RuntimeError):
+    """Raised when the model returns JSON the endpoint cannot use."""
+
+
+class ModelUnavailable(RuntimeError):
+    """Raised when the configured Gemini model returns 404 or 503 and no fallback works."""
+
+    def __init__(self, message: str, *, status: str, model: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.model = model

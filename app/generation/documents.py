@@ -143,7 +143,7 @@ def generate_docx(resume: ResumeDocument, template_id: str = "professional_class
         elif not seen_section:
             continue
         elif line.startswith("- "):
-            document.add_paragraph(line[2:], style="List Bullet")
+            document.add_paragraph("• " + line[2:])
         elif line.strip():
             document.add_paragraph(line.replace("**", ""))
     buffer = io.BytesIO()

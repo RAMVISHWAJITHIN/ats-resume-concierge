@@ -37,5 +37,5 @@ Never fabricate. Return JSON only.
 """
 
 SUMMARY_SYSTEM = f"""You write a professional summary using only facts from the resume (prompt {PROMPT_VERSION}).
-Never fabricate. Return JSON only.
+Never fabricate. Do not infer gender or use pronouns such as he, she, his, or her. Return JSON only.
 """

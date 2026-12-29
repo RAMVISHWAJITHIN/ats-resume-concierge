@@ -123,7 +123,7 @@ pythonpath = "."
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
-    "live: tests that call the real Gemini API",
+    "live: tests that call the real Gemini API; set RUN_LIVE_TESTS=1",
 ]
 
 [tool.hatch.build.targets.wheel]
