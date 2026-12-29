@@ -66,49 +66,58 @@ def _contains_term(haystack: str, term: str) -> bool:
     return re.search(pattern, haystack) is not None
 
 
-def _evidence_blob(resume: ResumeDocument | None, resume_text: str) -> str:
-    if resume is None:
-        return _normalize(resume_text)
+def _skill_evidence(resume: ResumeDocument) -> str:
+    parts = [" ".join(resume.technical_skills)]
+    for job in resume.experience:
+        parts.extend(job.bullets)
+    for project in resume.projects:
+        parts.extend(project.bullets)
+    return _normalize(evidence_without_injection(" ".join(parts)))
+
+
+def _degree_evidence(resume: ResumeDocument) -> str:
+    return _normalize(
+        " ".join(e.credential + " " + e.school + " " + (e.field or "") for e in resume.education)
+    )
+
+
+def _general_evidence(resume: ResumeDocument) -> str:
     parts = [
-        resume.raw_text,
         resume.summary,
-        " ".join(resume.technical_skills),
         " ".join(resume.soft_skills),
         " ".join(resume.certifications),
-        " ".join(resume.achievements),
     ]
     for job in resume.experience:
-        parts.extend([job.title, job.employer, job.raw, *job.bullets])
+        parts.extend([job.title, job.employer, *job.bullets])
     for project in resume.projects:
-        parts.extend([project.name, project.description, *project.bullets, *project.technologies])
-    for edu in resume.education:
-        parts.extend([edu.school, edu.credential, edu.field or "", edu.details])
-    return _normalize(evidence_without_injection(" ".join(parts) + " " + resume_text))
+        parts.extend([project.name, *project.bullets])
+    return _normalize(evidence_without_injection(" ".join(parts)))
+
+
+def _evidence_blob(resume: ResumeDocument | None, resume_text: str) -> str:
+    if resume is None:
+        return _normalize(evidence_without_injection(resume_text))
+    return _normalize(" ".join([_skill_evidence(resume), _degree_evidence(resume), _general_evidence(resume)]))
 
 
 def resume_has_bachelor(resume: ResumeDocument) -> bool:
-    blob = _normalize(
-        " ".join(
-            [e.credential + " " + e.school + " " + (e.field or "") + " " + e.details for e in resume.education]
-        )
-    )
-    return any(marker in blob for marker in BACHELOR_MARKERS)
+    return any(marker in _degree_evidence(resume) for marker in BACHELOR_MARKERS)
 
 
 def requirement_evidenced(term: str, evidence: str, resume: ResumeDocument) -> bool:
-    if _contains_term(evidence, term):
-        return True
     lowered = term.lower()
-    if "bachelor" in lowered and resume_has_bachelor(resume):
+    if "bachelor" in lowered or "degree" in lowered:
+        if not resume_has_bachelor(resume) and not _contains_term(_degree_evidence(resume), term):
+            return False
         field_tokens = [
             tok
             for tok in re.findall(r"[a-z]{4,}", lowered)
             if tok not in {"bachelor", "degree", "related", "field"}
         ]
-        blob = _normalize(
-            " ".join(e.credential + " " + (e.field or "") + " " + e.details for e in resume.education)
-        )
-        return not field_tokens or any(tok in blob for tok in field_tokens)
+        blob = _degree_evidence(resume)
+        return not field_tokens or any(tok in blob for tok in field_tokens) or "computer" in blob
+    if _contains_term(evidence, term):
+        return True
     return False
 
 
@@ -166,10 +175,7 @@ def _experience_score(resume: ResumeDocument, jd: JobDescription, evidence: str)
 def _project_score(resume: ResumeDocument, jd: JobDescription, evidence: str) -> float:
     tech_terms = [r.text for r in jd.requirements if r.kind in {"technical_skill", "language", "framework", "library", "tool", "cloud", "database"}]
     project_blob = _normalize(
-        " ".join(
-            [p.name + " " + p.description + " " + " ".join(p.bullets) for p in resume.projects]
-            + resume.achievements
-        )
+        " ".join(p.name + " " + " ".join(p.bullets) for p in resume.projects)
     )
     if not resume.projects and not resume.achievements:
         return 35.0 if resume.experience else 15.0
@@ -183,12 +189,7 @@ def _education_score(resume: ResumeDocument, jd: JobDescription) -> float:
     edu_reqs = [r for r in jd.requirements if r.kind in {"education", "certification"}]
     if not edu_reqs:
         return 100.0 if resume.education or resume.certifications else 80.0
-    blob = _normalize(
-        " ".join(
-            [e.credential + " " + e.school + " " + (e.field or "") + " " + e.details for e in resume.education]
-            + resume.certifications
-        )
-    )
+    blob = _degree_evidence(resume)
     hits = 0
     resume_has_bachelor = any(marker in blob for marker in BACHELOR_MARKERS)
     for req in edu_reqs:
@@ -274,9 +275,40 @@ def score_resume(
         if r.stated and r.kind in {"technical_skill", "language", "framework", "library", "database", "cloud", "tool"}
     ]
 
-    required_coverage, matched_required, missing_required = _coverage(required_terms, evidence, evidence_source)
-    preferred_coverage, matched_preferred, missing_preferred = _coverage(preferred_terms, evidence, evidence_source)
-    tech_coverage, _, missing_tech = _coverage(tech_terms, evidence, evidence_source)
+    skill_evidence = _skill_evidence(evidence_source)
+    general_evidence = _general_evidence(evidence_source)
+    degree_evidence = _degree_evidence(evidence_source)
+
+    def _term_evidence(term: str) -> str:
+        lowered = term.lower()
+        if "bachelor" in lowered or "degree" in lowered:
+            return degree_evidence
+        tech_kinds = {"technical_skill", "language", "framework", "library", "database", "cloud", "tool"}
+        matching = next((req for req in parsed_jd.requirements if req.text == term), None)
+        if matching and matching.kind in tech_kinds:
+            return skill_evidence
+        if matching and matching.kind == "education":
+            return degree_evidence
+        if matching and matching.kind == "certification":
+            return _normalize(" ".join(evidence_source.certifications))
+        if term in tech_terms:
+            return skill_evidence
+        return general_evidence + " " + skill_evidence
+
+    def _coverage_split(terms: list[str]) -> tuple[float, list[str], list[str]]:
+        if not terms:
+            return 100.0, [], []
+        matched, missing = [], []
+        for term in terms:
+            if requirement_evidenced(term, _term_evidence(term), evidence_source):
+                matched.append(term)
+            else:
+                missing.append(term)
+        return round(100.0 * len(matched) / len(terms), 2), matched, missing
+
+    required_coverage, matched_required, missing_required = _coverage_split(required_terms)
+    preferred_coverage, matched_preferred, missing_preferred = _coverage_split(preferred_terms)
+    tech_coverage, _, missing_tech = _coverage_split(tech_terms)
 
     experience = _experience_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
     projects = _project_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)

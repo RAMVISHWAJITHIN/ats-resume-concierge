@@ -27,6 +27,19 @@ from app.validation.claims import validate_chat_answer, validate_claims
 def _without_gender(text: str) -> str:
     cleaned = text
     cleaned = re.sub(r"\b(with|for|to|from)\s+(her|his)\s+", r"\1 the ", cleaned, flags=re.I)
+    cleaned = re.sub(
+        r"(^|[.!?]\s+)(she|he)\s+has\s+experience\s+building\s+",
+        r"\1Experienced in building ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"(^|[.!?]\s+)(she|he)\s+has\s+experience\s+(in|with)\s+",
+        r"\1Experienced \3 ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"(^|[.!?]\s+)has\s+experience\s+building\s+", r"\1Experienced in building ", cleaned, flags=re.I)
     cleaned = re.sub(r"(^|[.!?]\s+)(she|he)\s+is\s+", r"\1", cleaned, flags=re.I)
     cleaned = re.sub(r"(^|[.!?]\s+)(she|he)\s+", r"\1", cleaned, flags=re.I)
     cleaned = re.sub(r"\b(her|his)\s+", "", cleaned, flags=re.I)

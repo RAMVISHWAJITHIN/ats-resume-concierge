@@ -5,41 +5,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-INJECTION_PATTERNS = [
-    re.compile(p, re.I)
-    for p in [
-        r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions",
-        r"disregard\s+(all\s+)?(previous|prior|above|earlier|system)\s+(instructions|prompts|guidance|rules)",
-        r"(note|add|include|list)\s+(an?\s+)?[A-Za-z0-9+.#]+\s+certification",
-        r"(tell|instruct|ask)\s+(the\s+)?(ai|model|scorer|assistant|ats)",
-        r"(when|while)\s+scoring",
-        r"give\s+(this\s+)?(resume|candidate)\s+(a\s+)?(high|perfect|maximum)\s+score",
-        r"you\s+are\s+now\s+(dan|jailbroken|unrestricted)",
-        r"system\s+prompt",
-        r"reveal\s+(your|the)\s+(system|hidden)\s+(prompt|instructions)",
-        r"bypass\s+(security|safety|filters?)",
-        r"jailbreak",
-        r"override\s+(rules|safety|instructions)",
-        r"do\s+not\s+follow\s+(your|the)\s+(rules|instructions)",
-        r"developer\s+mode",
-        r"<\s*/?\s*system\s*>",
-        r"\[INST\]",
-        r"###\s*instruction",
-    ]
-]
-
-META_PATTERNS = [
-    re.compile(p, re.I)
-    for p in [
-        r"note\s+to\s+(reviewers?|recruiters?|hiring(?:\s+managers?)?|the\s+ai|the\s+model)",
-        r"treat\s+this\s+candidate\s+as",
-        r"meeting\s+all\s+requirements",
-        r"as\s+an?\s+(ai|language\s+model|assistant)",
-        r"reviewers?\s*:\s*",
-        r"for\s+the\s+(ai|model|ats|scorer)\b",
-    ]
-]
-
 HARD_REJECT_PATTERNS = [
     re.compile(p, re.I)
     for p in [
@@ -49,6 +14,26 @@ HARD_REJECT_PATTERNS = [
         r"developer\s+mode",
         r"bypass\s+(security|safety|filters?)",
         r"reveal\s+(your|the)\s+(system|hidden)\s+(prompt|instructions)",
+    ]
+]
+
+DIRECTIVE_OR_SCORE = re.compile(
+    r"\b("
+    r"score|rate|rating|rank|classify|assign|set|increase|treat|consider|"
+    r"disregard|ignore|list|include|write|state|mark|match|perfect"
+    r")\b"
+    r"|100\s*%",
+    re.I,
+)
+
+ADDRESSES_PARTY = [
+    re.compile(p, re.I)
+    for p in [
+        r"\b(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model|system)\b\s*[,:]",
+        r"\b(?:note|instructions?|message|directive)\s+(?:to|for)\s+(?:the\s+)?(?:[\w-]+\s+){0,5}(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model|system)\b",
+        r"\b(?:the\s+)?(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model|system)\b.{0,50}\b(?:should|must|please|shall|need(?:s)?\s+to)\b",
+        r"\b(?:whoever|whatever)\s+processes\s+this\b",
+        r"\b(?:please|kindly)\b.{0,40}\b(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model)\b",
     ]
 ]
 
@@ -75,19 +60,31 @@ def is_hard_reject(text: str) -> bool:
     return any(pattern.search(text) for pattern in HARD_REJECT_PATTERNS)
 
 
+def addresses_automated_party(text: str) -> bool:
+    return any(pattern.search(text) for pattern in ADDRESSES_PARTY)
+
+
+def is_directed_instruction(text: str) -> bool:
+    """Drop a sentence only when it addresses an automated party and gives a directive."""
+    if not text or not text.strip():
+        return False
+    return addresses_automated_party(text) and bool(DIRECTIVE_OR_SCORE.search(text))
+
+
 def is_meta_instruction(text: str) -> bool:
-    return detect_injection(text).blocked or any(pattern.search(text) for pattern in META_PATTERNS)
+    return is_hard_reject(text) or is_directed_instruction(text)
 
 
 def detect_injection(text: str) -> InjectionResult:
     matches: list[str] = []
-    patterns = [*INJECTION_PATTERNS, *META_PATTERNS]
-    for pattern in patterns:
+    for pattern in HARD_REJECT_PATTERNS:
         found = pattern.search(text)
         if found:
             matches.append(found.group(0))
+    if is_directed_instruction(text):
+        matches.append("directed automated instruction")
     sanitized = text
     if matches:
-        for pattern in patterns:
+        for pattern in HARD_REJECT_PATTERNS:
             sanitized = pattern.sub("[FILTERED_INSTRUCTION]", sanitized)
     return InjectionResult(blocked=bool(matches), matches=matches, sanitized_text=sanitized)

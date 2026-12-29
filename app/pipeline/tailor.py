@@ -27,6 +27,7 @@ WEAK_PREFIXES = [
     (re.compile(r"^responsible for\s+", re.I), None),
     (re.compile(r"^worked on\s+", re.I), "Developed "),
     (re.compile(r"^worked with\s+", re.I), "Collaborated with "),
+    (re.compile(r"^familiar with\s+(?=(?:building|developing|creating|writing|designing|implementing)\b)", re.I), "Experienced in "),
     (re.compile(r"^familiar with\s+", re.I), "Uses "),
     (re.compile(r"^helped with\s+", re.I), "Assisted with "),
     (re.compile(r"^assisted with\s+", re.I), "Assisted with "),
@@ -109,6 +110,7 @@ def _rewrite_vague_prose(text: str) -> str:
 
 def _grammar_check_about(text: str) -> str:
     cleaned = _rewrite_vague_prose(text)
+    cleaned = re.sub(r"\bUses building\b", "Experienced in building", cleaned)
     cleaned = re.sub(
         r"\b((?:computer science\s+)?graduate|engineer|developer|professional)\s+and\s+(interested|focused|seeking|passionate)\b",
         r"\1 \2",
@@ -173,8 +175,8 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
             DiffChange(
                 id="summary",
                 section="summary",
-                original=original.summary,
-                revised=revised.summary,
+                original=_fix_punct(original.summary),
+                revised=_fix_punct(revised.summary),
                 rationale="Updated the summary using only evidence from the original resume.",
                 evidence=[original.summary] if original.summary else [],
             )
@@ -198,8 +200,8 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
                     DiffChange(
                         id=f"exp-{index}-{bullet_index}",
                         section="experience",
-                        original=before,
-                        revised=bullet,
+                        original=_fix_punct(before),
+                        revised=_fix_punct(bullet),
                         rationale="Rewrote the bullet without adding unsupported claims.",
                         evidence=[before] if before else [],
                     )
@@ -212,8 +214,8 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
                     DiffChange(
                         id=f"proj-{index}-{bullet_index}",
                         section="projects",
-                        original=before,
-                        revised=bullet,
+                        original=_fix_punct(before),
+                        revised=_fix_punct(bullet),
                         rationale="Rewrote the project bullet without adding unsupported claims.",
                         evidence=[before] if before else [],
                     )
@@ -287,7 +289,13 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
         tailored.summary = strip_placeholders(payload["summary"].strip())
     if isinstance(payload.get("technical_skills"), list):
         source_skills = {s.lower() for s in resume.technical_skills}
-        source_text = resume.raw_text.lower()
+        source_text = " ".join(
+            [
+                *resume.technical_skills,
+                *[bullet for job in resume.experience for bullet in job.bullets],
+                *[bullet for project in resume.projects for bullet in project.bullets],
+            ]
+        ).lower()
         kept = []
         soft = {s.lower() for s in resume.soft_skills} | {
             "communication",
@@ -314,7 +322,7 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
                 bullets = [bullets]
             if isinstance(bullets, list):
                 tailored.experience[index].bullets = [
-                    strip_placeholders(str(b)) for b in bullets if str(b).strip()
+                    _fix_punct(strip_placeholders(str(b))) for b in bullets if str(b).strip()
                 ]
     project_items = payload.get("projects")
     if isinstance(project_items, list) and project_items and all(isinstance(item, str) for item in project_items):
@@ -329,7 +337,7 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
             if isinstance(bullets, list):
                 description = tailored.projects[index].description.strip().lower()
                 tailored.projects[index].bullets = [
-                    strip_placeholders(str(b))
+                    _fix_punct(strip_placeholders(str(b)))
                     for b in bullets
                     if str(b).strip() and str(b).strip().lower() != description
                 ]
