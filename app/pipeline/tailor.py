@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any
 
 from app.parsing.resume_parser import resume_to_markdown
@@ -25,6 +26,8 @@ GERUND_TO_PAST = {
 WEAK_PREFIXES = [
     (re.compile(r"^responsible for\s+", re.I), None),
     (re.compile(r"^worked on\s+", re.I), "Developed "),
+    (re.compile(r"^worked with\s+", re.I), "Collaborated with "),
+    (re.compile(r"^familiar with\s+", re.I), "Uses "),
     (re.compile(r"^helped with\s+", re.I), "Assisted with "),
     (re.compile(r"^assisted with\s+", re.I), "Assisted with "),
 ]
@@ -48,8 +51,12 @@ def _as_str_list(value: Any) -> list[str]:
     return [str(value)]
 
 
+def _fix_punct(text: str) -> str:
+    return re.sub(r"\s+([.,;:!?])", r"\1", text)
+
+
 def _strengthen_bullet(bullet: str) -> str:
-    updated = strip_placeholders(bullet.strip())
+    updated = _fix_punct(strip_placeholders(bullet.strip()))
     responsible = re.match(
         r"^responsible for\s+(creating|building|developing|maintaining|managing|writing|designing|implementing|supporting|leading)\s+(.*)$",
         updated,
@@ -83,7 +90,35 @@ def _strengthen_bullet(bullet: str) -> str:
         updated = updated[0].upper() + updated[1:]
     if updated and updated[-1] not in ".!?":
         updated += "."
-    return updated
+    return _fix_punct(updated)
+
+
+def _rewrite_vague_prose(text: str) -> str:
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    rewritten: list[str] = []
+    for sentence in sentences:
+        piece = sentence.strip()
+        if not piece:
+            continue
+        rewritten.append(_strengthen_bullet(piece).rstrip("."))
+    joined = ". ".join(rewritten)
+    if joined and not joined.endswith((".", "!", "?")):
+        joined += "."
+    return _fix_punct(joined)
+
+
+def _grammar_check_about(text: str) -> str:
+    cleaned = _rewrite_vague_prose(text)
+    cleaned = re.sub(
+        r"\b((?:computer science\s+)?graduate|engineer|developer|professional)\s+and\s+(interested|focused|seeking|passionate)\b",
+        r"\1 \2",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if cleaned and cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return _fix_punct(cleaned)
 
 
 def _clean_summary(summary: str) -> str:
@@ -94,26 +129,36 @@ def _clean_summary(summary: str) -> str:
     cleaned = re.sub(r"^(and|or)\s+", "", cleaned, flags=re.I)
     if cleaned and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
-    return cleaned
+    return _grammar_check_about(cleaned) if cleaned else cleaned
 
 
 def _similarity(left: str, right: str) -> float:
     left_tokens = set(re.findall(r"[a-z0-9]+", left.lower()))
     right_tokens = set(re.findall(r"[a-z0-9]+", right.lower()))
-    if not left_tokens or not right_tokens:
-        return 0.0
-    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
+    jaccard = 0.0
+    if left_tokens and right_tokens:
+        jaccard = len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
+    sequence = SequenceMatcher(None, left.lower(), right.lower()).ratio()
+    return max(jaccard, sequence)
 
 
 def _align_bullets(before: list[str], after: list[str]) -> list[tuple[str, str]]:
     unused = list(before)
     pairs: list[tuple[str, str]] = []
+    unmatched_after: list[str] = []
     for bullet in after:
         if not unused:
-            pairs.append(("", bullet))
+            unmatched_after.append(bullet)
             continue
         best = max(unused, key=lambda item: _similarity(item, bullet))
-        if _similarity(best, bullet) >= 0.3:
+        if _similarity(best, bullet) >= 0.28:
+            unused.remove(best)
+            pairs.append((best, bullet))
+        else:
+            unmatched_after.append(bullet)
+    for bullet in unmatched_after:
+        if unused:
+            best = max(unused, key=lambda item: _similarity(item, bullet))
             unused.remove(best)
             pairs.append((best, bullet))
         else:
@@ -189,6 +234,9 @@ def _strip_doc_placeholders(resume: ResumeDocument) -> ResumeDocument:
 
 def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> TailoredResume:
     """Improve wording using only source evidence. Used as a safe baseline and as a fallback."""
+    from app.security.sanitize import sanitize_resume
+
+    resume = sanitize_resume(resume)
     tailored = resume.model_copy(deep=True)
     follow_ups: list[str] = []
     placeholders: list[str] = []
@@ -231,6 +279,9 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
 
 
 def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> TailoredResume:
+    from app.security.sanitize import sanitize_resume
+
+    resume = sanitize_resume(resume)
     tailored = resume.model_copy(deep=True)
     if isinstance(payload.get("summary"), str) and payload["summary"].strip():
         tailored.summary = strip_placeholders(payload["summary"].strip())

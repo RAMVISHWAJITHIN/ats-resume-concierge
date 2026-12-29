@@ -42,12 +42,10 @@ def security_checkpoint(user_input: str) -> dict[str, Any]:
         }
 
     if settings.injection_detection_enabled:
+        from app.security.injection import is_hard_reject
+
         injection = detect_injection(user_input)
-        hard_block = any(
-            token in user_input.lower()
-            for token in ["ignore previous", "ignore all previous", "system prompt", "jailbreak", "developer mode"]
-        )
-        if injection.blocked and hard_block:
+        if injection.blocked and is_hard_reject(user_input):
             audit_log["severity"] = "CRITICAL"
             audit_log["event"] = "PROMPT_INJECTION_DETECTED"
             audit_log["action"] = "BLOCKED"
@@ -62,6 +60,9 @@ def security_checkpoint(user_input: str) -> dict[str, Any]:
     redacted_text = user_input
     if settings.pii_redaction_enabled:
         redacted_text = redact_high_risk_pii(user_input)
+    from app.security.sanitize import strip_meta_text
+
+    redacted_text = strip_meta_text(redacted_text)
 
     if len(redacted_text) > settings.max_text_chars:
         audit_log["severity"] = "WARNING"

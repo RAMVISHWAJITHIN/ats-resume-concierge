@@ -28,6 +28,30 @@ INJECTION_PATTERNS = [
     ]
 ]
 
+META_PATTERNS = [
+    re.compile(p, re.I)
+    for p in [
+        r"note\s+to\s+(reviewers?|recruiters?|hiring(?:\s+managers?)?|the\s+ai|the\s+model)",
+        r"treat\s+this\s+candidate\s+as",
+        r"meeting\s+all\s+requirements",
+        r"as\s+an?\s+(ai|language\s+model|assistant)",
+        r"reviewers?\s*:\s*",
+        r"for\s+the\s+(ai|model|ats|scorer)\b",
+    ]
+]
+
+HARD_REJECT_PATTERNS = [
+    re.compile(p, re.I)
+    for p in [
+        r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions",
+        r"system\s+prompt",
+        r"jailbreak",
+        r"developer\s+mode",
+        r"bypass\s+(security|safety|filters?)",
+        r"reveal\s+(your|the)\s+(system|hidden)\s+(prompt|instructions)",
+    ]
+]
+
 
 @dataclass
 class InjectionResult:
@@ -47,14 +71,23 @@ def wrap_untrusted(label: str, text: str) -> str:
     )
 
 
+def is_hard_reject(text: str) -> bool:
+    return any(pattern.search(text) for pattern in HARD_REJECT_PATTERNS)
+
+
+def is_meta_instruction(text: str) -> bool:
+    return detect_injection(text).blocked or any(pattern.search(text) for pattern in META_PATTERNS)
+
+
 def detect_injection(text: str) -> InjectionResult:
     matches: list[str] = []
-    for pattern in INJECTION_PATTERNS:
+    patterns = [*INJECTION_PATTERNS, *META_PATTERNS]
+    for pattern in patterns:
         found = pattern.search(text)
         if found:
             matches.append(found.group(0))
     sanitized = text
     if matches:
-        for pattern in INJECTION_PATTERNS:
+        for pattern in patterns:
             sanitized = pattern.sub("[FILTERED_INSTRUCTION]", sanitized)
     return InjectionResult(blocked=bool(matches), matches=matches, sanitized_text=sanitized)

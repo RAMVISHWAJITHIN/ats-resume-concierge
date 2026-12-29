@@ -401,8 +401,9 @@ def create_app() -> FastAPI:
     async def export(request: Request, payload: ExportIn) -> Response:
         limiter.check(request)
         from app.pipeline.tailor import _strip_doc_placeholders
+        from app.security.sanitize import sanitize_resume
 
-        resume = _strip_doc_placeholders(ResumeDocument.model_validate(payload.resume))
+        resume = sanitize_resume(_strip_doc_placeholders(ResumeDocument.model_validate(payload.resume)))
         fmt = payload.format.lower()
         if fmt == "pdf":
             data = generate_pdf(resume, payload.template_id)
@@ -435,7 +436,9 @@ def create_app() -> FastAPI:
 
     @app.post("/api/export-json")
     async def export_json(payload: ExportIn) -> dict[str, Any]:
-        resume = ResumeDocument.model_validate(payload.resume)
+        from app.security.sanitize import sanitize_resume
+
+        resume = sanitize_resume(ResumeDocument.model_validate(payload.resume))
         pdf = generate_pdf(resume, payload.template_id)
         docx = generate_docx(resume, payload.template_id)
         return {

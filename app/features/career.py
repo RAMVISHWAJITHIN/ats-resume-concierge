@@ -25,8 +25,21 @@ from app.validation.claims import validate_chat_answer, validate_claims
 
 
 def _without_gender(text: str) -> str:
-    cleaned = re.sub(r"\b(she|he|her|his|hers|him)\b", "", text, flags=re.I)
-    return re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
+    cleaned = text
+    cleaned = re.sub(r"\b(with|for|to|from)\s+(her|his)\s+", r"\1 the ", cleaned, flags=re.I)
+    cleaned = re.sub(r"(^|[.!?]\s+)(she|he)\s+is\s+", r"\1", cleaned, flags=re.I)
+    cleaned = re.sub(r"(^|[.!?]\s+)(she|he)\s+", r"\1", cleaned, flags=re.I)
+    cleaned = re.sub(r"\b(her|his)\s+", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\b(she|he|hers|him)\b", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
+    pieces = re.split(r"([.!?]\s+)", cleaned.strip(" ,"))
+    rebuilt: list[str] = []
+    for piece in pieces:
+        if piece and piece[0].islower():
+            piece = piece[0].upper() + piece[1:]
+        rebuilt.append(piece)
+    return "".join(rebuilt).strip()
 
 
 def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
@@ -241,10 +254,21 @@ async def interview_prep(
 
 
 async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None) -> dict[str, Any]:
+    from app.pipeline.tailor import _clean_summary, _grammar_check_about, _strengthen_bullet
+    from app.security.sanitize import sanitize_resume
+
+    resume = sanitize_resume(resume)
+
     headline = resume.experience[0].title if resume.experience else (resume.contact.name or "Professional")
     about = resume.summary or resume_to_markdown(resume)[:800]
+    source_bullets = [bullet for job in resume.experience for bullet in job.bullets]
     if provider is None:
-        return {"headline": headline, "about": about, "llm_used": False}
+        return {
+            "headline": _without_gender(headline),
+            "about": _without_gender(_grammar_check_about(_clean_summary(about))),
+            "experience_bullets": [_strengthen_bullet(bullet) for bullet in source_bullets],
+            "llm_used": False,
+        }
     payload = await provider.generate_json(
         system=LINKEDIN_SYSTEM,
         user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text))
@@ -254,14 +278,17 @@ async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None
     blob = " ".join(str(payload.get(key, "")) for key in ["headline", "about"])
     issues = validate_claims(resume, blob)
     if any(issue.severity == "block" for issue in issues):
-        return {"headline": headline, "about": about, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}
-    from app.pipeline.tailor import _clean_summary, _strengthen_bullet
-
-    payload["about"] = _without_gender(_clean_summary(str(payload.get("about") or about)))
+        return {
+            "headline": _without_gender(headline),
+            "about": _without_gender(_grammar_check_about(_clean_summary(about))),
+            "experience_bullets": [_strengthen_bullet(bullet) for bullet in source_bullets],
+            "llm_used": True,
+            "validation_issues": [i.model_dump() for i in issues],
+        }
+    payload["about"] = _without_gender(_grammar_check_about(_clean_summary(str(payload.get("about") or about))))
     payload["headline"] = _without_gender(str(payload.get("headline") or headline))
-    payload["experience_bullets"] = [
-        _strengthen_bullet(str(item)) for item in payload.get("experience_bullets") or []
-    ]
+    model_bullets = payload.get("experience_bullets") or source_bullets
+    payload["experience_bullets"] = [_strengthen_bullet(str(item)) for item in model_bullets]
     payload["llm_used"] = True
     return payload
 

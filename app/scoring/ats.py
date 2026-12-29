@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.parsing.resume_parser import parse_resume_text, resume_to_markdown
 from app.schemas import AtsScore, JobDescription, ResumeDocument, ScoreBreakdown
 from app.security.guard import evidence_without_injection
+from app.security.sanitize import sanitize_resume
 
 BACHELOR_MARKERS = [
     "bachelor",
@@ -258,9 +259,9 @@ def score_resume(
     """
     settings = get_settings()
     weights = weights or settings.ats_weights()
-    parsed_resume = resume or parse_resume_text(resume_text)
+    parsed_resume = sanitize_resume(resume or parse_resume_text(resume_text))
     parsed_jd = jd or analyze_job_description(jd_text)
-    evidence_source = source_resume or parsed_resume
+    evidence_source = sanitize_resume(source_resume or parsed_resume)
     canonical = resume_to_markdown(parsed_resume)
     evidence = _evidence_blob(evidence_source, evidence_source.raw_text or canonical)
     resume_text = canonical
@@ -353,5 +354,6 @@ def score_document(
     jd: JobDescription | None = None,
 ) -> AtsScore:
     """Canonical score for a structured resume. Evidence is that resume only."""
-    markdown = resume_to_markdown(resume)
-    return score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
+    cleaned = sanitize_resume(resume)
+    markdown = resume_to_markdown(cleaned)
+    return score_resume(markdown, jd_text, resume=cleaned, jd=jd, source_resume=cleaned)

@@ -14,6 +14,7 @@ from app.schemas import (
     ResumeDocument,
 )
 from app.security.pii import EMAIL_RE, PHONE_RE
+from app.security.sanitize import is_real_certification, sanitize_resume, strip_meta_text
 
 SECTION_ALIASES = {
     "summary": ["summary", "professional summary", "profile", "objective", "about"],
@@ -285,9 +286,12 @@ def parse_resume_text(
     experience = _parse_experience(sections.get("experience", ""))
     projects = _parse_projects(sections.get("projects", ""))
     education = _parse_education(sections.get("education", ""))
-    certifications = _lines_as_list(sections.get("certifications", ""))
+    certifications = [
+        item for item in _lines_as_list(sections.get("certifications", "")) if is_real_certification(item)
+    ]
+    summary_source = sections.get("summary", "").strip() or preamble
+    summary = strip_meta_text(summary_source)
     achievements = _lines_as_list(sections.get("achievements", ""))
-    summary = sections.get("summary", "").strip() or preamble
 
     known = set(SECTION_ALIASES)
     other = {key: value for key, value in sections.items() if key not in known}
@@ -312,7 +316,7 @@ def parse_resume_text(
         )
 
     sha = hashlib.sha256(original_bytes or text.encode("utf-8")).hexdigest()
-    return ResumeDocument(
+    document = ResumeDocument(
         source_filename=filename,
         source_format=source_format,
         raw_text=text,
@@ -334,6 +338,11 @@ def parse_resume_text(
         extraction_confidence=round(confidence, 2),
         duplicate_sections=duplicates,
     )
+    return sanitize_resume(document)
+
+
+def _clean_punct(text: str) -> str:
+    return re.sub(r"\s+([.,;:!?])", r"\1", text)
 
 
 def resume_to_markdown(resume: ResumeDocument) -> str:
@@ -387,4 +396,4 @@ def resume_to_markdown(resume: ResumeDocument) -> str:
         for item in resume.achievements:
             lines.append(f"- {item}")
         lines.append("")
-    return "\n".join(lines).strip() + "\n"
+    return _clean_punct("\n".join(lines).strip()) + "\n"

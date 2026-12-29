@@ -71,7 +71,7 @@ async def optimize_resume(
             jobs.update(job_id, status="running", stage=stage, percent=percent, message=message)
 
     progress("security", 8, "Checking documents for unsafe instructions")
-    guard_resume(resume)
+    resume = guard_resume(resume)
     clean_jd = guard_text(jd_text)
 
     progress("analyze", 20, "Analyzing the job description")
