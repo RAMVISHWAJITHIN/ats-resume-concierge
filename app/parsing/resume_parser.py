@@ -18,7 +18,7 @@ from app.security.sanitize import is_real_certification, sanitize_resume, strip_
 
 SECTION_ALIASES = {
     "summary": ["summary", "professional summary", "profile", "objective", "about"],
-    "skills": ["skills", "technical skills", "core competencies", "technologies", "tech stack"],
+    "skills": ["skills", "technical skills", "technologies", "tech stack"],
     "experience": [
         "experience",
         "work experience",
@@ -30,6 +30,11 @@ SECTION_ALIASES = {
     "education": ["education", "academic background"],
     "certifications": ["certifications", "certificates", "licenses"],
     "achievements": ["achievements", "awards", "honors", "accomplishments"],
+    "key_strengths": ["key strengths", "strengths"],
+    "core_competencies": ["core competencies"],
+    "soft_skills": ["soft skills"],
+    "languages": ["languages"],
+    "interests": ["interests", "hobbies"],
 }
 
 SOFT_SKILLS = {
@@ -50,7 +55,23 @@ DATE_RE = re.compile(
     r"((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|\d{4}|Present|Current)",
     re.I,
 )
-BULLET_RE = re.compile(r"^\s*(?:[-*•●▪]|\d+[.)])\s+(.*)$")
+BULLET_RE = re.compile(r"^\s*(?:[-*•●▪◦‣\u2013\u2014]|\d+[.)])\s*(.*)$")
+CATEGORY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 &/+.-]{0,40}):\s*(.*)$")
+DEGREE_START_RE = re.compile(
+    r"^(?:b\.?\s*tech|b\.?\s*e\.?|b\.?\s*s\.?|b\.?\s*a\.?|bachelor|m\.?\s*tech|m\.?\s*s\.?|m\.?\s*a\.?|"
+    r"master|mba|ph\.?\s*d|intermediate|high school|secondary school|ssc|hsc|diploma|"
+    r"class\s*(?:x{1,2}|10|12)|(?:10th|12th))\b",
+    re.I,
+)
+DEGREE_RANK = (
+    (re.compile(r"\b(?:ph\.?\s*d|doctor)", re.I), 100),
+    (re.compile(r"\b(?:m\.?\s*tech|m\.?\s*s\.?|m\.?\s*a\.?|master|mba)\b", re.I), 90),
+    (re.compile(r"\b(?:b\.?\s*tech|b\.?\s*e\.?|b\.?\s*s\.?|b\.?\s*a\.?|bachelor)\b", re.I), 80),
+    (re.compile(r"\bdiploma\b", re.I), 70),
+    (re.compile(r"\b(?:intermediate|hsc|12th|class\s*(?:xii|12))\b", re.I), 50),
+    (re.compile(r"\b(?:high school|secondary|ssc|10th|class\s*(?:x|10))\b", re.I), 40),
+)
+TERMINAL_RE = re.compile(r"[.!?]$")
 LINK_RE = re.compile(r"https?://[^\s]+|(?:linkedin|github)\.com/[^\s]+", re.I)
 
 
@@ -58,10 +79,24 @@ def _normalize_heading(line: str) -> str:
     return re.sub(r"[^a-z ]", "", line.lower()).strip()
 
 
+def _strip_bullet_glyphs(line: str) -> str:
+    value = line.strip()
+    while True:
+        match = BULLET_RE.match(value)
+        if not match:
+            return value
+        updated = match.group(1).strip()
+        if updated == value:
+            return value
+        value = updated
+
+
 def _canonical_section(line: str) -> str | None:
-    heading = _normalize_heading(line)
+    heading = _normalize_heading(_strip_bullet_glyphs(line))
     if not heading or len(heading) > 40:
         return None
+    if heading.endswith(" summary") or heading in {"github profile summary", "profile summary"}:
+        return "summary"
     for canonical, aliases in SECTION_ALIASES.items():
         if heading in aliases:
             return canonical
@@ -119,13 +154,60 @@ def _parse_contact(preamble: str, full_text: str) -> ContactInfo:
     )
 
 
+def _clean_skill_text(value: str) -> str:
+    text = value.replace(".,", ",").replace(",.", ",")
+    text = re.sub(r"\s+", " ", text).strip(" \t,;")
+    text = re.sub(r"\s+,", ",", text)
+    return text.strip(" .")
+
+
+def _join_skill_lines(block: str) -> list[str]:
+    joined: list[str] = []
+    for raw in block.splitlines():
+        line = _strip_bullet_glyphs(raw)
+        if not line:
+            continue
+        if joined and not CATEGORY_RE.match(line):
+            previous = joined[-1]
+            wrapped = (
+                bool(CATEGORY_RE.match(previous))
+                or previous.endswith((",", "/", "&", "-"))
+                or line[:1].islower()
+                or line[:1].isdigit()
+            )
+            if wrapped:
+                joined[-1] = f"{previous} {line}"
+                continue
+        joined.append(line)
+    return [_clean_skill_text(line) for line in joined if _clean_skill_text(line)]
+
+
 def _split_skills(block: str) -> tuple[list[str], list[str]]:
-    raw_parts = re.split(r"[,|\n•;/]", block)
     technical: list[str] = []
     soft: list[str] = []
+    lines = _join_skill_lines(block)
+    categorized = any(CATEGORY_RE.match(line) for line in lines)
+    if categorized:
+        for line in lines:
+            match = CATEGORY_RE.match(line)
+            if not match:
+                if line:
+                    technical.append(line)
+                continue
+            label, rest = match.group(1).strip(), _clean_skill_text(match.group(2))
+            if not rest:
+                continue
+            entry = f"{label}: {rest}"
+            if label.lower() in {"soft skills", "strengths"}:
+                soft.extend(item.strip() for item in rest.split(",") if item.strip())
+            else:
+                technical.append(entry)
+        return list(dict.fromkeys(technical)), list(dict.fromkeys(soft))
+
+    raw_parts = re.split(r"[,|•;/]", " ".join(lines))
     for part in raw_parts:
-        skill = re.sub(r"\s+", " ", part).strip(" -:\t")
-        if not skill or len(skill) > 40:
+        skill = _clean_skill_text(part).strip(" -:\t")
+        if not skill or len(skill) > 60:
             continue
         if skill.lower() in SOFT_SKILLS:
             soft.append(skill)
@@ -203,7 +285,9 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
         for line in chunk[1:]:
             bullet = BULLET_RE.match(line)
             if bullet:
-                bullets.append(bullet.group(1).strip())
+                text = _strip_bullet_glyphs(line)
+                if text:
+                    bullets.append(text)
             elif line.strip():
                 body_lines.append(line.strip())
         title = header
@@ -258,6 +342,33 @@ def _dedupe_projects(projects: list[ProjectItem]) -> list[ProjectItem]:
     return cleaned
 
 
+def _is_continuation(previous: str, line: str) -> bool:
+    if not previous or not line or BULLET_RE.match(line) or _canonical_section(line):
+        return False
+    if "|" in line and line[:1].isupper():
+        return False
+    if line[0].islower() or line[0].isdigit() or line[0] == "%":
+        return True
+    # An unfinished bullet can wrap onto the next line even when that line starts uppercase.
+    if BULLET_RE.match(previous):
+        previous_text = _strip_bullet_glyphs(previous)
+        return bool(previous_text) and not TERMINAL_RE.search(previous_text)
+    return False
+
+
+def _merge_wrapped_lines(block: str) -> list[str]:
+    merged: list[str] = []
+    for raw in block.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if merged and _is_continuation(merged[-1], line):
+            merged[-1] = f"{merged[-1]} {line}"
+            continue
+        merged.append(line)
+    return merged
+
+
 def _parse_projects(block: str) -> list[ProjectItem]:
     if not block.strip():
         return []
@@ -271,58 +382,125 @@ def _parse_projects(block: str) -> list[ProjectItem]:
         if current_name or bullets or description_lines:
             items.append(
                 ProjectItem(
-                    name=current_name or "Project",
+                    name=re.sub(r"\s+", " ", current_name or "Project").strip(),
                     description=" ".join(description_lines).strip(),
                     bullets=bullets[:],
                 )
             )
         current_name, bullets, description_lines = "", [], []
 
-    for line in block.splitlines():
+    for line in _merge_wrapped_lines(block):
         bullet = BULLET_RE.match(line)
         if bullet:
-            bullets.append(bullet.group(1).strip())
-        elif line.strip() and not current_name:
-            current_name = line.strip()
-        elif line.strip():
-            if bullets or description_lines:
-                flush()
-                current_name = line.strip()
-            else:
-                description_lines.append(line.strip())
+            text = _strip_bullet_glyphs(bullet.group(1))
+            if text:
+                bullets.append(text)
+        elif not current_name:
+            current_name = _strip_bullet_glyphs(line)
+        elif bullets or description_lines:
+            flush()
+            current_name = _strip_bullet_glyphs(line)
+        else:
+            description_lines.append(line)
     flush()
     return items
 
 
-def _parse_education(block: str) -> list[EducationItem]:
-    items: list[EducationItem] = []
-    for raw in re.split(r"\n\s*\n", block):
-        lines = [line.strip() for line in raw.splitlines() if line.strip()]
-        if not lines:
+def _degree_rank(text: str) -> int:
+    for pattern, rank in DEGREE_RANK:
+        if pattern.search(text):
+            return rank
+    return 0
+
+
+def _education_from_lines(lines: list[str]) -> EducationItem | None:
+    cleaned = [_strip_bullet_glyphs(line) for line in lines if _strip_bullet_glyphs(line)]
+    if not cleaned:
+        return None
+    blob = " ".join(cleaned)
+    dates = DATE_RE.search(blob)
+    date_text = dates.group(0) if dates else None
+    credential = ""
+    school = ""
+    details: list[str] = []
+    for line in cleaned:
+        bare = DATE_RE.sub("", line).strip(" |,-")
+        if not bare:
             continue
-        dates = DATE_RE.search(raw)
-        date_text = dates.group(0) if dates else None
-        credential = DATE_RE.sub("", lines[0]).strip(" |,-")
-        school = DATE_RE.sub("", lines[-1]).strip(" |,-") if len(lines) > 1 else ""
-        items.append(
-            EducationItem(
-                school=school,
-                credential=credential or lines[0],
-                dates=date_text,
-                details=" ".join(lines[1:]),
-            )
-        )
+        if not credential and (DEGREE_START_RE.search(bare) or not school):
+            credential = bare
+            continue
+        score = re.search(r"\b(?:CGPA|GPA)\b[:\s]*[0-9.]+|[0-9.]+\s*%|[0-9.]+\s*CGPA", bare, re.I)
+        institution = bare
+        if score:
+            institution = bare[: score.start()].strip(" -|,")
+            details.append(score.group(0))
+        if institution and not school:
+            school = institution
+            continue
+        if institution:
+            details.append(institution)
+    if not credential:
+        credential = cleaned[0]
+    if school == credential:
+        school = ""
+    return EducationItem(
+        school=school,
+        credential=credential,
+        dates=date_text,
+        details=" ".join(details),
+    )
+
+
+def _parse_education(block: str) -> list[EducationItem]:
+    lines = [_strip_bullet_glyphs(line) for line in block.splitlines() if line.strip()]
+    if not lines:
+        return []
+    groups: list[list[str]] = []
+    current: list[str] = []
+    saw_degree = any(DEGREE_START_RE.search(line) for line in lines)
+    if saw_degree:
+        for line in lines:
+            if DEGREE_START_RE.search(line) and current:
+                groups.append(current)
+                current = [line]
+            else:
+                current.append(line)
+        if current:
+            groups.append(current)
+    else:
+        groups = [[line.strip() for line in raw.splitlines() if line.strip()] for raw in re.split(r"\n\s*\n", block)]
+
+    items = [item for group in groups if (item := _education_from_lines(group))]
+    items.sort(key=lambda item: _degree_rank(f"{item.credential} {item.school}"), reverse=True)
     return items
 
 
 def _lines_as_list(block: str) -> list[str]:
     items = []
-    for line in block.splitlines():
-        bullet = BULLET_RE.match(line)
-        value = bullet.group(1).strip() if bullet else line.strip()
-        if value:
+    for line in _merge_wrapped_lines(block):
+        value = _strip_bullet_glyphs(line)
+        if value and not _canonical_section(value):
             items.append(value)
     return items
+
+
+def _clean_summary(summary: str, contact: ContactInfo) -> str:
+    text = summary
+    for bit in [contact.name, contact.email, contact.phone, contact.location, *contact.links]:
+        if bit:
+            text = re.sub(re.escape(bit), " ", text, flags=re.I)
+    text = EMAIL_RE.sub(" ", text)
+    text = PHONE_RE.sub(" ", text)
+    text = LINK_RE.sub(" ", text)
+    text = re.sub(
+        r"\b(?:github profile summary|professional summary|profile summary|github profile)\b",
+        " ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"[|]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip(" ,;-")
 
 
 def parse_resume_text(
@@ -349,11 +527,11 @@ def parse_resume_text(
         item for item in _lines_as_list(sections.get("certifications", "")) if is_real_certification(item)
     ]
     summary_source = sections.get("summary", "").strip() or preamble
-    summary = strip_meta_text(summary_source)
+    summary = _clean_summary(strip_meta_text(summary_source), contact)
     achievements = _lines_as_list(sections.get("achievements", ""))
 
-    known = set(SECTION_ALIASES)
-    other = {key: value for key, value in sections.items() if key not in known}
+    structured = {"summary", "skills", "experience", "projects", "education", "certifications", "achievements"}
+    other = {key: "\n".join(_lines_as_list(value)) for key, value in sections.items() if key not in structured}
 
     confidence = 0.35
     if contact.email or contact.phone:

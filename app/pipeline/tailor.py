@@ -56,6 +56,49 @@ def _fix_punct(text: str) -> str:
     return re.sub(r"\s+([.,;:!?])", r"\1", text)
 
 
+_CHANGE_EDGE = re.compile(
+    r"^[\s\"'`\u201c\u201d\u2018\u2019\u2022\u25cf\u25aa\u25e6\u2023\-*\u2013\u2014]+"
+    r"|[\s\"'`\u201c\u201d\u2018\u2019.,;:!?]+$"
+)
+_TRUNCATED_END = re.compile(
+    r"(?:\b(?:and|or|but|to|of|for|with|by|in|on|the|a|an|achieving|ensuring)|,)$",
+    re.I,
+)
+
+
+def normalize_change_text(text: str) -> str:
+    value = re.sub(r"\s+", " ", (text or "").strip()).lower()
+    previous = None
+    while value != previous:
+        previous = value
+        value = _CHANGE_EDGE.sub("", value).strip()
+    return value
+
+
+def changes_are_equivalent(before: str, after: str) -> bool:
+    return normalize_change_text(before) == normalize_change_text(after)
+
+
+def looks_truncated(text: str) -> bool:
+    value = (text or "").strip()
+    if not value or value[-1] in ".!?":
+        return False
+    return bool(_TRUNCATED_END.search(value))
+
+
+def merge_truncated_bullets(bullets: list[str]) -> list[str]:
+    merged: list[str] = []
+    for bullet in bullets:
+        text = bullet.strip()
+        if not text:
+            continue
+        if merged and looks_truncated(merged[-1]):
+            merged[-1] = f"{merged[-1].rstrip()} {text}"
+            continue
+        merged.append(text)
+    return merged
+
+
 def _unique_project_bullets(description: str, bullets: list[str]) -> list[str]:
     cleaned: list[str] = []
     desc = description.strip().lower().rstrip(".")
@@ -91,7 +134,7 @@ def _rewrite_responsible_for(bullet: str) -> str:
         updated = rest[0].upper() + rest[1:] if rest else updated
     if updated and updated[0].islower():
         updated = updated[0].upper() + updated[1:]
-    if updated and updated[-1] not in ".!?":
+    if updated and updated[-1] not in ".!?" and not looks_truncated(updated):
         updated += "."
     return _fix_punct(updated)
 
@@ -129,7 +172,7 @@ def _strengthen_bullet(bullet: str) -> str:
                 updated = rest[0].upper() + rest[1:] if rest else updated
     if updated and updated[0].islower():
         updated = updated[0].upper() + updated[1:]
-    if updated and updated[-1] not in ".!?":
+    if updated and updated[-1] not in ".!?" and not looks_truncated(updated):
         updated += "."
     return _fix_punct(updated)
 
@@ -211,7 +254,7 @@ def _align_bullets(before: list[str], after: list[str]) -> list[tuple[str, str]]
 
 def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[DiffChange]:
     changes: list[DiffChange] = []
-    if original.summary.strip() != revised.summary.strip():
+    if not changes_are_equivalent(original.summary, revised.summary):
         changes.append(
             DiffChange(
                 id="summary",
@@ -236,7 +279,7 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
     for index, job in enumerate(revised.experience):
         source_bullets = original.experience[index].bullets if index < len(original.experience) else []
         for bullet_index, (before, bullet) in enumerate(_align_bullets(source_bullets, job.bullets)):
-            if before.strip() != bullet.strip():
+            if not changes_are_equivalent(before, bullet):
                 changes.append(
                     DiffChange(
                         id=f"exp-{index}-{bullet_index}",
@@ -252,7 +295,7 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
         if not source_bullets and index < len(original.projects) and original.projects[index].description:
             source_bullets = [original.projects[index].description]
         for bullet_index, (before, bullet) in enumerate(_align_bullets(source_bullets, project.bullets)):
-            if before.strip() != bullet.strip():
+            if not changes_are_equivalent(before, bullet):
                 changes.append(
                     DiffChange(
                         id=f"proj-{index}-{bullet_index}",
@@ -293,6 +336,7 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
         tailored.technical_skills = prioritized + remainder
 
     for job in tailored.experience:
+        job.bullets = merge_truncated_bullets(job.bullets)
         new_bullets = []
         for bullet in job.bullets:
             revised = _strengthen_bullet(bullet)
@@ -306,7 +350,7 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
     for project in tailored.projects:
         project.bullets = _unique_project_bullets(
             project.description,
-            [_strengthen_bullet(bullet) for bullet in project.bullets],
+            [_strengthen_bullet(bullet) for bullet in merge_truncated_bullets(project.bullets)],
         )
 
     if tailored.summary:
@@ -323,6 +367,19 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
         placeholders=list(dict.fromkeys(placeholders))[:4],
         validation_issues=issues,
     )
+
+
+def _keep_grounded_bullets(rewritten: list[str], sources: list[str], resume: ResumeDocument) -> list[str]:
+    from app.validation.claims import bullet_is_grounded
+
+    kept: list[str] = []
+    for index, bullet in enumerate(rewritten):
+        source = sources[index] if index < len(sources) else (sources[-1] if sources else resume.raw_text)
+        if bullet_is_grounded(source, bullet, resume):
+            kept.append(bullet)
+        elif source:
+            kept.append(source)
+    return kept or list(sources)
 
 
 def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> TailoredResume:
@@ -351,7 +408,9 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
         for skill in payload["technical_skills"]:
             if not isinstance(skill, str) or skill.lower() in soft:
                 continue
-            if skill.lower() in source_skills or skill.lower() in source_text:
+            skill_tokens = set(re.findall(r"[a-z0-9+#.]+", skill.lower()))
+            source_tokens = set(re.findall(r"[a-z0-9+#.]+", source_text))
+            if skill.lower() in source_skills or skill.lower() in source_text or (skill_tokens and skill_tokens <= source_tokens):
                 kept.append(skill)
         if kept:
             tailored.technical_skills = kept
@@ -366,11 +425,15 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
             if isinstance(bullets, str):
                 bullets = [bullets]
             if isinstance(bullets, list):
-                tailored.experience[index].bullets = [
-                    _rewrite_responsible_for(_fix_punct(strip_placeholders(str(b))))
-                    for b in bullets
-                    if str(b).strip()
-                ]
+                rewritten = merge_truncated_bullets(
+                    [
+                        _rewrite_responsible_for(_fix_punct(strip_placeholders(str(b))))
+                        for b in bullets
+                        if str(b).strip()
+                    ]
+                )
+                source_bullets = resume.experience[index].bullets
+                tailored.experience[index].bullets = _keep_grounded_bullets(rewritten, source_bullets, resume)
     project_items = payload.get("projects")
     if isinstance(project_items, list) and project_items and all(isinstance(item, str) for item in project_items):
         project_items = [{"bullets": project_items}]
@@ -382,13 +445,19 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
             if isinstance(bullets, str):
                 bullets = [bullets]
             if isinstance(bullets, list):
-                tailored.projects[index].bullets = _unique_project_bullets(
-                    tailored.projects[index].description,
+                rewritten = merge_truncated_bullets(
                     [
                         _rewrite_responsible_for(_fix_punct(strip_placeholders(str(b))))
                         for b in bullets
                         if str(b).strip()
-                    ],
+                    ]
+                )
+                source_bullets = resume.projects[index].bullets or (
+                    [resume.projects[index].description] if resume.projects[index].description else []
+                )
+                tailored.projects[index].bullets = _unique_project_bullets(
+                    tailored.projects[index].description,
+                    _keep_grounded_bullets(rewritten, source_bullets, resume),
                 )
     if isinstance(payload.get("summary"), str) and tailored.summary:
         tailored.summary = _clean_summary(tailored.summary)

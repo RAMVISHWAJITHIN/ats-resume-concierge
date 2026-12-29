@@ -13,7 +13,7 @@ PAGE_SIZES: dict[str, tuple[float, float]] = {
 }
 
 TEXT_COLOR = "#111111"
-RULE_COLOR = "#333333"
+RULE_COLOR = "#111111"
 LINK_COLOR = "#1F4E79"
 FOOTER_SIZE = 9.0
 FOOTER_FROM_BOTTOM = 18.0
