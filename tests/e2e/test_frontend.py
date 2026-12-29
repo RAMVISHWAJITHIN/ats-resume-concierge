@@ -567,3 +567,80 @@ def test_cover_letter_retry_does_not_rerun_optimize(server: str) -> None:
         assert cover_calls["count"] >= 2
         assert optimize_calls["count"] == 1
         browser.close()
+
+
+def _hex_to_rgb(value: str) -> str:
+    raw = value.strip().lstrip("#")
+    return f"rgb({int(raw[0:2], 16)}, {int(raw[2:4], 16)}, {int(raw[4:6], 16)})"
+
+
+def test_theme_switcher_applies_and_persists(server: str) -> None:
+    from playwright.sync_api import sync_playwright
+
+    themes = [
+        ("sage-peach", "Sage & Peach", "#6B8F71", "#FFB08A"),
+        ("indigo-marigold", "Indigo & Marigold", "#3226A3", "#FFB400"),
+        ("teal-coral", "Teal & Coral", "#0F766E", "#FF6F61"),
+        ("plum-ivory", "Plum & Ivory", "#5B2A86", "#FFF4E4"),
+        ("navy-mustard", "Navy & Mustard", "#0D2B45", "#E5A700"),
+        ("forest-sand", "Forest & Sand", "#1F4D3A", "#E9C46A"),
+        ("charcoal-lime", "Charcoal & Lime", "#2B2D31", "#A3E635"),
+        ("burgundy-blush", "Burgundy & Blush", "#7A1E3A", "#F4C2C2"),
+        ("ocean-sunset", "Ocean & Sunset", "#1D4E89", "#F28C38"),
+        ("slate-mint", "Slate & Mint", "#334155", "#5EEAD4"),
+    ]
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.goto(server + "/")
+        assert page.locator("#theme-toggle").count() == 0
+        assert page.get_by_role("button", name="Dark mode").count() == 0
+        page.get_by_role("button", name="Appearance").click()
+        page.get_by_role("dialog", name="Appearance").wait_for()
+        for theme_id, _name, primary, secondary in themes:
+            page.locator(f'[data-theme-id="{theme_id}"]').click()
+            page.get_by_role("dialog", name="Appearance").wait_for()
+            values = page.evaluate(
+                """() => {
+                  const style = getComputedStyle(document.documentElement);
+                  const button = document.querySelector('.btn');
+                  return {
+                    theme: document.documentElement.dataset.theme,
+                    primary: style.getPropertyValue('--primary').trim(),
+                    secondary: style.getPropertyValue('--secondary').trim(),
+                    button: button ? getComputedStyle(button).backgroundColor : '',
+                  };
+                }"""
+            )
+            assert values["theme"] == theme_id
+            assert values["primary"].lower() == primary.lower()
+            assert values["secondary"].lower() == secondary.lower()
+            assert values["button"] == _hex_to_rgb(primary)
+        page.keyboard.press("Escape")
+        page.reload()
+        persisted = page.evaluate(
+            """() => ({
+              theme: document.documentElement.dataset.theme,
+              stored: localStorage.getItem('ats-theme'),
+              primary: getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),
+            })"""
+        )
+        assert persisted["theme"] == "slate-mint"
+        assert persisted["stored"] == "slate-mint"
+        assert persisted["primary"].lower() == "#334155"
+
+        page.set_viewport_size({"width": 375, "height": 812})
+        trigger = page.get_by_role("button", name="Appearance")
+        assert trigger.is_visible()
+        trigger.click()
+        panel = page.locator(".appearance-panel")
+        panel.wait_for()
+        box = panel.bounding_box()
+        assert box
+        assert box["x"] >= 0
+        assert box["y"] >= 0
+        assert box["x"] + box["width"] <= 376
+        assert box["y"] + box["height"] <= 813
+        assert page.locator(".appearance-theme-card").count() == 10
+        browser.close()
