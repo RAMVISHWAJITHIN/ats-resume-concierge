@@ -305,6 +305,78 @@ async def generate_summary(resume: ResumeDocument, provider: LLMProvider | None)
     }
 
 
+def _first_person_clause(bullet: str) -> str:
+    text = re.sub(r"\s+", " ", bullet).strip().rstrip(".")
+    if not text:
+        return ""
+    responsible = re.match(r"^responsible for\s+(.*)$", text, re.I)
+    if responsible:
+        rest = responsible.group(1).strip()
+        if rest:
+            rest = rest[0].lower() + rest[1:]
+            return f"I worked on {rest}"
+        return "I handled the work listed on my resume"
+    if re.match(r"^i\s+", text, re.I):
+        return "I " + text.split(None, 1)[1]
+    return "I " + text[0].lower() + text[1:]
+
+
+def _role_with_article(title: str) -> str:
+    cleaned = title.strip()
+    if not cleaned:
+        return "a professional"
+    if re.match(r"^(a|an|the)\s+", cleaned, re.I):
+        return cleaned
+    article = "an" if cleaned[0].lower() in "aeiou" else "a"
+    return f"{article} {cleaned}"
+
+
+def _deterministic_cover_paragraphs(resume: ResumeDocument, role: str) -> list[str]:
+    skills = [skill for skill in resume.technical_skills[:6] if skill.strip()]
+    paragraphs = [f"I am applying for {role}."]
+    if skills:
+        paragraphs[0] += f" My background includes {', '.join(skills)}."
+    elif resume.summary:
+        paragraphs[0] += f" {resume.summary.strip()}"
+
+    job = resume.experience[0] if resume.experience else None
+    if job:
+        title = _role_with_article(job.title) if job.title else "a professional"
+        lead = f"{title} at {job.employer}" if job.employer else title
+        clauses = [_first_person_clause(item) for item in job.bullets[:2] if item.strip()]
+        if clauses:
+            detail = clauses[0] if len(clauses) == 1 else f"{clauses[0]}, and {clauses[1]}"
+            paragraphs.append(f"As {lead}, {detail}.")
+        else:
+            paragraphs.append(f"My resume lists my work as {lead}.")
+    elif resume.projects:
+        project = resume.projects[0]
+        detail = project.bullets[0] if project.bullets else project.description
+        if detail:
+            paragraphs.append(f"In my {project.name} project, {_first_person_clause(detail)}.")
+        else:
+            paragraphs.append(f"One project on my resume is {project.name}.")
+
+    if resume.projects and job:
+        project = resume.projects[0]
+        detail = project.bullets[0] if project.bullets else project.description
+        if detail:
+            paragraphs.append(f"In my {project.name} project, {_first_person_clause(detail)}.")
+        else:
+            paragraphs.append(f"My resume also lists {project.name}.")
+    elif resume.education:
+        edu = resume.education[0]
+        credential = " ".join(bit for bit in [edu.credential, edu.field] if bit).strip()
+        school = edu.school or "my university"
+        if credential:
+            paragraphs.append(f"I studied {credential} at {school}.")
+        else:
+            paragraphs.append(f"I studied at {school}.")
+
+    paragraphs.append("Thank you for your consideration.")
+    return paragraphs[:5]
+
+
 async def generate_cover_letter(
     resume: ResumeDocument,
     jd_text: str,
@@ -313,17 +385,7 @@ async def generate_cover_letter(
     jd = analyze_job_description(jd_text)
     name = resume.contact.name or "Candidate"
     role = re.sub(r"^(job\s*title|title|role)\s*:\s*", "", jd.title or "the role", flags=re.I).strip() or "the role"
-    evidenced = ", ".join(resume.technical_skills[:6]) or "the experience listed on my resume"
-    employer = resume.experience[0].employer if resume.experience else ""
-    fallback_paragraphs = [
-        f"I am applying for {role}. My background includes {evidenced}.",
-        (
-            f"At {employer}, I did the work listed on my resume and can discuss those responsibilities in detail."
-            if employer
-            else "The attached resume lists the employers, projects, and education I can discuss in detail."
-        ),
-        "Thank you for your consideration.",
-    ]
+    fallback_paragraphs = _deterministic_cover_paragraphs(resume, role)
     fallback = "Dear Hiring Manager,\n\n" + "\n\n".join(fallback_paragraphs) + f"\n{name}\n"
     if provider is None:
         return {

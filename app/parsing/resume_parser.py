@@ -134,6 +134,37 @@ def _split_skills(block: str) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(technical)), list(dict.fromkeys(soft))
 
 
+_TITLE_HINTS = {
+    "intern",
+    "engineer",
+    "developer",
+    "manager",
+    "analyst",
+    "designer",
+    "consultant",
+    "specialist",
+    "lead",
+    "director",
+    "coordinator",
+}
+
+
+def _strip_trailing_location(value: str) -> str:
+    match = re.search(
+        r"^(.*\S)\s+((?:[A-Z][\w.-]+\s+)?[A-Z][\w.-]+),\s*([A-Z]{2}|[A-Z][\w.-]+)$",
+        value.strip(),
+    )
+    if not match:
+        return value.strip()
+    head, city, _region = match.group(1), match.group(2), match.group(3)
+    city_parts = city.split()
+    if city_parts[0].lower() in _TITLE_HINTS and len(city_parts) > 1:
+        return f"{head} {' '.join(city_parts[:-1])}".strip(" -|,")
+    if city_parts[0].lower() in _TITLE_HINTS:
+        return value.strip()
+    return head.strip(" -|,")
+
+
 def _parse_experience(block: str) -> list[ExperienceItem]:
     if not block.strip():
         return []
@@ -186,6 +217,13 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
         elif "," in header and not DATE_RE.search(header):
             parts = [p.strip() for p in header.split(",", 1)]
             title, employer = parts[0], parts[1]
+        if not employer and DATE_RE.search(header) and body_lines:
+            candidate = body_lines[0]
+            date_only = bool(DATE_RE.search(candidate)) and not DATE_RE.sub("", candidate).strip(" -|,")
+            if not date_only:
+                employer = DATE_RE.sub("", header).strip(" -|,")
+                title = _strip_trailing_location(candidate)
+                body_lines = body_lines[1:]
         items.append(
             ExperienceItem(
                 title=DATE_RE.sub("", title).strip(" -|,"),
@@ -197,6 +235,27 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
             )
         )
     return items
+
+
+def _normalize_project_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip().lower().rstrip(".")
+
+
+def _dedupe_projects(projects: list[ProjectItem]) -> list[ProjectItem]:
+    cleaned: list[ProjectItem] = []
+    for project in projects:
+        description = _normalize_project_text(project.description)
+        bullets: list[str] = []
+        for bullet in project.bullets:
+            lowered = _normalize_project_text(bullet)
+            if description and lowered == description:
+                continue
+            if any(lowered == _normalize_project_text(existing) for existing in bullets):
+                continue
+            bullets.append(bullet)
+        project.bullets = bullets
+        cleaned.append(project)
+    return cleaned
 
 
 def _parse_projects(block: str) -> list[ProjectItem]:
@@ -284,7 +343,7 @@ def parse_resume_text(
     contact = _parse_contact(preamble, text)
     technical, soft = _split_skills(sections.get("skills", ""))
     experience = _parse_experience(sections.get("experience", ""))
-    projects = _parse_projects(sections.get("projects", ""))
+    projects = _dedupe_projects(_parse_projects(sections.get("projects", "")))
     education = _parse_education(sections.get("education", ""))
     certifications = [
         item for item in _lines_as_list(sections.get("certifications", "")) if is_real_certification(item)

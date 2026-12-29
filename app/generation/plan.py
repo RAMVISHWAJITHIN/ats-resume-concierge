@@ -228,8 +228,10 @@ def _section_blocks(resume: ResumeDocument, key: str, template: dict[str, str], 
             description = collapse(project.description)
             bullets = [strip_bullet(item) for item in project.bullets if strip_bullet(item)]
             unique_bullets: list[str] = []
+            desc_key = " ".join(description.lower().split()).rstrip(".")
             for bullet in bullets:
-                if description and bullet.lower().rstrip(".") == description.lower().rstrip("."):
+                bullet_key = " ".join(bullet.lower().split()).rstrip(".")
+                if desc_key and bullet_key == desc_key:
                     continue
                 if description and bullet.lower().startswith(description.lower()) and bullet.lower() != description.lower():
                     bullet = bullet[len(description) :].strip(" :-")

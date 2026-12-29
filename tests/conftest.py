@@ -158,7 +158,13 @@ def _reset_state(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
     live = request.node.get_closest_marker("live") is not None
     if not live or os.getenv("RUN_LIVE_TESTS") != "1":
         monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
     get_settings.cache_clear()
+    from app.providers.gemini import reset_provider
+    from app.providers.status import reset_ai_status
+
+    reset_provider()
+    reset_ai_status()
     limiter.reset()
     jobs.reset()
     yield

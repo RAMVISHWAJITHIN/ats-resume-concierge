@@ -24,6 +24,9 @@ def test_default_model_is_flash_lite(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     get_settings.cache_clear()
     assert get_settings().model == "gemini-3.5-flash-lite"
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+    get_settings.cache_clear()
+    assert get_settings().gemini_fallback_model == "gemini-flash-lite-latest"
 
 
 def test_classify_not_found_and_unavailable() -> None:

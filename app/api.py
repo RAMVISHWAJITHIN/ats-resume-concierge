@@ -49,7 +49,9 @@ from app.pipeline.orchestrator import (
 )
 from app.pipeline.tempfiles import cleanup_temp, temp_file_count
 from app.providers.base import ModelOutputError, ModelUnavailable, ProviderNotConfigured
+from app.providers.chain import provider_order
 from app.providers.gemini import UNAVAILABLE_NOTICE, get_provider
+from app.providers.status import health_fields
 from app.schemas import ResumeDocument
 from app.security.guard import FRIENDLY_REJECTION, guard_resume, guard_text
 from app.security.rate_limit import limiter
@@ -142,6 +144,8 @@ async def _feature_with_fallback(provider, llm_call, fallback_call) -> dict[str,
         notice = getattr(provider, "last_notice", None)
         if notice and getattr(provider, "used_fallback", False):
             result["llm_notice"] = notice
+        result["ai_provider"] = getattr(provider, "name", None)
+        result["ai_model"] = getattr(provider, "model", None)
         return result
     except ModelOutputError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -153,6 +157,9 @@ async def _feature_with_fallback(provider, llm_call, fallback_call) -> dict[str,
         )
         result = await fallback_call()
         result["llm_notice"] = UNAVAILABLE_NOTICE
+        result["ai_provider"] = None
+        result["ai_model"] = None
+        result["llm_used"] = False
         return result
 
 
@@ -199,8 +206,13 @@ def create_app() -> FastAPI:
             "service": "ats-resume-concierge",
             "gemini_configured": settings.gemini_configured,
             "gemini_model": settings.model,
+            "gemini_fallback_model": settings.gemini_fallback_model or "gemini-flash-lite-latest",
+            "groq_configured": settings.groq_configured,
+            "groq_model": settings.groq_model if settings.groq_configured else None,
+            "providers": provider_order(),
             "ocr_available": __import__("app.parsing.extract", fromlist=["ocr_available"]).ocr_available(),
             "temp_files": temp_file_count(),
+            **health_fields(),
         }
 
     @app.get("/api/meta")

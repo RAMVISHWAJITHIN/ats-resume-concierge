@@ -14,8 +14,22 @@ from app.schemas import ContactInfo, ResumeDocument
 
 GREETING_RE = re.compile(r"^dear\s+.+,$", re.I)
 GREETING_PREFIX_RE = re.compile(r"^dear\s+[^,\n]+,\s*", re.I)
-SIGNOFF_RE = re.compile(r"^(sincerely|regards|best regards|thank you),?$", re.I)
-SIGNOFF_PREFIX_RE = re.compile(r"^(sincerely|regards|best regards|thank you),?\s*", re.I)
+SIGNOFF_PHRASE = r"(?:sincerely|regards|best regards|kind regards|warm regards|thank you|thanks|yours truly|respectfully)"
+SIGNOFF_RE = re.compile(rf"^{SIGNOFF_PHRASE},?$", re.I)
+
+
+def is_closing_only(text: str, name: str = "") -> bool:
+    cleaned = collapse(text)
+    if not cleaned:
+        return False
+    if SIGNOFF_RE.match(cleaned):
+        return True
+    applicant = collapse(name)
+    if applicant and re.match(rf"^{SIGNOFF_PHRASE},?\s+{re.escape(applicant)}\.?$", cleaned, re.I):
+        return True
+    return False
+
+
 DATE_RE = re.compile(
     r"^(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}$"
 )
@@ -26,13 +40,12 @@ def letter_date(today: date | None = None) -> str:
     return f"{value.strftime('%B')} {value.day}, {value.year}"
 
 
-def split_body_paragraphs(paragraphs: list[str]) -> list[str]:
+def split_body_paragraphs(paragraphs: list[str], name: str = "") -> list[str]:
     cleaned: list[str] = []
     for raw in paragraphs:
         text = collapse(raw)
         text = GREETING_PREFIX_RE.sub("", text).strip()
-        text = SIGNOFF_PREFIX_RE.sub("", text).strip()
-        if not text or GREETING_RE.match(text) or SIGNOFF_RE.match(text):
+        if not text or GREETING_RE.match(text) or is_closing_only(text, name):
             continue
         cleaned.append(text)
     if len(cleaned) == 1 and (len(cleaned[0].split()) > 40 or cleaned[0].count(".") >= 3):
@@ -96,7 +109,7 @@ def parse_legacy_letter(text: str, contact: ContactInfo) -> dict[str, object]:
         if raw.lower().startswith("re:"):
             subject = collapse(raw[3:])
             continue
-        if SIGNOFF_RE.match(raw):
+        if is_closing_only(raw, contact.name or ""):
             flush()
             body_started = True
             continue
@@ -106,10 +119,10 @@ def parse_legacy_letter(text: str, contact: ContactInfo) -> dict[str, object]:
         buf.append(raw)
         body_started = True
     flush()
-    paragraphs = [item for item in paragraphs if item and not SIGNOFF_RE.match(item)]
+    paragraphs = [item for item in paragraphs if item and not is_closing_only(item, contact.name or "")]
     if contact.name:
         paragraphs = [item for item in paragraphs if item.lower() != collapse(contact.name).lower()]
-    paragraphs = split_body_paragraphs(paragraphs)
+    paragraphs = split_body_paragraphs(paragraphs, contact.name or "")
     return {
         "greeting": greeting,
         "recipient_lines": recipient,
@@ -228,7 +241,7 @@ def build_cover_plan(
     if not paragraphs:
         fallback = collapse(GREETING_PREFIX_RE.sub("", text or ""))
         if fallback:
-            paragraphs = split_body_paragraphs([fallback])
+            paragraphs = split_body_paragraphs([fallback], applicant)
     for para in paragraphs:
         add(Block(kind="cover_body", runs=[Run(text=para)], space_after=scale.gap))
 

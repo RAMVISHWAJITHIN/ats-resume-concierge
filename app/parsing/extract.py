@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from charset_normalizer import from_bytes
 from docx import Document
@@ -54,6 +56,27 @@ def _ocr_pdf(content: bytes) -> str | None:
         return None
 
 
+def _clean_layout_text(text: str) -> str:
+    lines: list[str] = []
+    for raw in text.splitlines():
+        cleaned = re.sub(r"[ \t]+", " ", raw).strip()
+        if cleaned:
+            lines.append(cleaned)
+        elif lines and lines[-1] != "":
+            lines.append("")
+    return "\n".join(lines).strip()
+
+
+def _extract_page_text(page: Any) -> str:
+    try:
+        layout = page.extract_text(extraction_mode="layout") or ""
+    except Exception:
+        layout = ""
+    if layout.strip():
+        return _clean_layout_text(layout)
+    return page.extract_text() or ""
+
+
 def extract_pdf(content: bytes) -> ExtractionResult:
     warnings: list[str] = []
     try:
@@ -70,7 +93,7 @@ def extract_pdf(content: bytes) -> ExtractionResult:
     pages: list[str] = []
     for index, page in enumerate(reader.pages, start=1):
         try:
-            page_text = page.extract_text() or ""
+            page_text = _extract_page_text(page)
         except Exception:
             page_text = ""
             warnings.append(f"Page {index} could not be fully extracted.")

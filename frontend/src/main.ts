@@ -78,6 +78,7 @@ const state = {
   recipientName: "",
   recipientTitle: "",
   recipientCompany: "",
+  lastAiActionByPage: {} as Record<string, string>,
 };
 
 function persistResume(): void {
@@ -354,9 +355,7 @@ function renderResult(): string {
       </article>`,
     )
     .join("");
-  const notice = result.llm_notice
-    ? `<p class="muted" role="status">${escapeHtml(result.llm_notice)}</p>`
-    : "";
+  const notice = aiBanner(result);
   return `
     ${notice}
     <section class="grid-2" style="margin-top:24px">
@@ -493,10 +492,10 @@ function templatesPage(): string {
         <img class="template-thumb" src="/api/templates/${encodeURIComponent(item.id)}/preview.png" alt="${escapeHtml(item.name)} preview" />
         <h3>${escapeHtml(item.name)}</h3>
         <p>${escapeHtml(item.description)}</p>
-        <p>
+        <div class="template-actions">
           <button class="btn" data-use-template="${escapeHtml(item.id)}" type="button">Use this template</button>
           <a class="btn-secondary" href="/api/templates/${encodeURIComponent(item.id)}/sample.pdf">Download sample PDF</a>
-        </p>
+        </div>
       </article>`;
     })
     .join("")}</div></section>`;
@@ -586,9 +585,20 @@ function renderGapResult(data: any): string {
     <p class="note">${escapeHtml(data.disclaimer || "")}</p></article>`;
 }
 
+function aiBanner(data: any): string {
+  const provider = String(data?.ai_provider || "");
+  const tag = provider === "groq" ? "AI: Groq" : provider === "gemini" ? "AI: Gemini" : "";
+  const tagHtml = tag ? `<p class="ai-tag">${escapeHtml(tag)}</p>` : "";
+  if (!data?.llm_notice) return tagHtml;
+  if (data.llm_used === false || (!data.llm_used && !provider)) {
+    return `${tagHtml}<div class="banner" role="status"><p>${escapeHtml(String(data.llm_notice))}</p><button class="btn" id="retry-ai" type="button">Retry with AI</button></div>`;
+  }
+  return `${tagHtml}<p class="muted" role="status">${escapeHtml(String(data.llm_notice))}</p>`;
+}
+
 function renderToolResult(): string {
   const data = state.toolResult;
-  const notice = data?.llm_notice ? `<p class="muted" role="status">${escapeHtml(String(data.llm_notice))}</p>` : "";
+  const notice = aiBanner(data);
   if (state.toolKind === "interview") {
     const groups = normalizeQuestions(data);
     const copy = groups
@@ -736,6 +746,7 @@ async function runOptimize(): Promise<void> {
   const jdFile = (document.getElementById("jd-file") as HTMLInputElement | null)?.files?.[0] || null;
   const jdText = state.jd;
   const templateId = state.templateId;
+  state.lastAiActionByPage["/optimize"] = "optimize";
   state.error = "";
   state.busy = true;
   state.progress = 5;
@@ -820,6 +831,26 @@ function bind(): void {
     render();
   });
   document.getElementById("tailor-btn")?.addEventListener("click", () => void runOptimize());
+  document.getElementById("retry-ai")?.addEventListener("click", () => {
+    const route = currentRoute();
+    const action = state.lastAiActionByPage[route] || (route === "/optimize" ? "optimize" : state.toolKind);
+    if (action === "optimize" || route === "/optimize") {
+      void runOptimize();
+      return;
+    }
+    const map: Record<string, string> = {
+      interview: "run-interview",
+      cover: "run-cover",
+      analyze: "run-analyze",
+      match: "run-match",
+      gap: "run-gap",
+      bullets: "run-bullets",
+      linkedin: "run-linkedin",
+      chat: "run-chat",
+      summary: "run-summary",
+    };
+    document.getElementById(map[action] || "")?.click();
+  });
   document.querySelectorAll<HTMLTextAreaElement>("#resume-text, #jd-text, #tool-resume, #tool-jd, #tool-jds").forEach((el) => {
     el.addEventListener("input", () => {
       el.dataset.hydrated = "1";
@@ -894,6 +925,7 @@ function bind(): void {
     if (state.toolBusy) return;
     captureForm();
     state.toolKind = kind;
+    state.lastAiActionByPage[currentRoute()] = kind;
     state.toolBusy = true;
     state.toolBusyLabel = label;
     state.toolError = "";
