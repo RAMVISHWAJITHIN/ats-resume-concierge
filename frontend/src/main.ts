@@ -12,6 +12,7 @@ import {
   startOptimize,
 } from "./api";
 import { clearHistory, exportHistory, importHistory, listHistory, saveHistory } from "./idb";
+import { THEMES, applyTheme, getTheme, persistTheme, readStoredTheme } from "./theme";
 
 type Route =
   | "/"
@@ -166,13 +167,38 @@ function captureForm(): void {
   if (template?.value) persistTemplate(template.value);
 }
 
-function theme(): string {
-  return localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+let appearanceOpen = false;
+
+function currentTheme() {
+  return getTheme(document.documentElement.dataset.theme || readStoredTheme());
 }
 
-function applyTheme(value: string): void {
-  document.documentElement.dataset.theme = value;
-  localStorage.setItem("theme", value);
+function appearancePanel(): string {
+  if (!appearanceOpen) return "";
+  const selected = currentTheme();
+  return `<div class="appearance-overlay" id="appearance-overlay">
+    <div class="appearance-panel" role="dialog" aria-modal="true" aria-labelledby="appearance-title">
+      <div class="appearance-header">
+        <div>
+          <h2 id="appearance-title">Appearance</h2>
+          <p>${escapeHtml(selected.name)}</p>
+        </div>
+        <button type="button" class="appearance-icon-btn" id="appearance-close" aria-label="Close appearance settings">×</button>
+      </div>
+      <div class="appearance-body">
+        <div class="appearance-theme-grid">
+          ${THEMES.map((item) => `<button type="button" class="appearance-theme-card ${item.id === selected.id ? "is-selected" : ""}" data-theme-id="${item.id}" aria-pressed="${item.id === selected.id}">
+            <span class="appearance-swatches" aria-hidden="true"><span style="background:${item.primary}"></span><span style="background:${item.secondary}"></span></span>
+            <span class="appearance-theme-name">${escapeHtml(item.name)}</span>
+            ${item.id === selected.id ? `<span class="appearance-selected-label">Selected</span>` : ""}
+          </button>`).join("")}
+        </div>
+      </div>
+      <div class="appearance-footer">
+        <button type="button" class="appearance-close" id="appearance-done">Close</button>
+      </div>
+    </div>
+  </div>`;
 }
 
 function currentRoute(): Route | "/not-found" {
@@ -217,10 +243,14 @@ function layout(content: string): string {
         </a>
         <nav aria-label="Primary">
           ${nav}
-          <button class="theme-btn" id="theme-toggle" type="button">${theme() === "dark" ? "Light mode" : "Dark mode"}</button>
+          <button class="appearance-trigger" id="appearance-toggle" type="button" data-appearance-toggle aria-expanded="${appearanceOpen}" aria-haspopup="dialog">
+            <span class="appearance-trigger-swatches" aria-hidden="true"><span style="background:${currentTheme().primary}"></span><span style="background:${currentTheme().secondary}"></span></span>
+            Appearance
+          </button>
         </nav>
       </header>
       <main id="main">${content}</main>
+      ${appearancePanel()}
       <footer class="site">
         <span>Free and open source. No registration.</span>
         <span>
@@ -826,9 +856,23 @@ function bind(): void {
   document.querySelectorAll("[data-go]").forEach((node) => {
     node.addEventListener("click", () => navigate((node as HTMLElement).dataset.go || "/"));
   });
-  document.getElementById("theme-toggle")?.addEventListener("click", () => {
-    applyTheme(theme() === "dark" ? "light" : "dark");
+  document.getElementById("appearance-toggle")?.addEventListener("click", () => {
+    appearanceOpen = !appearanceOpen;
     render();
+    if (appearanceOpen) document.querySelector<HTMLButtonElement>(".appearance-theme-card")?.focus();
+  });
+  document.getElementById("appearance-close")?.addEventListener("click", closeAppearance);
+  document.getElementById("appearance-done")?.addEventListener("click", closeAppearance);
+  document.getElementById("appearance-overlay")?.addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeAppearance();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-theme-id]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const next = applyTheme(node.dataset.themeId || "");
+      persistTheme(next);
+      render();
+      document.querySelector<HTMLButtonElement>(`[data-theme-id="${next}"]`)?.focus();
+    });
   });
   document.getElementById("tailor-btn")?.addEventListener("click", () => void runOptimize());
   document.getElementById("retry-ai")?.addEventListener("click", () => {
@@ -1078,9 +1122,19 @@ async function loadMeta(): Promise<void> {
   }
 }
 
+function closeAppearance(): void {
+  if (!appearanceOpen) return;
+  appearanceOpen = false;
+  render();
+  document.getElementById("appearance-toggle")?.focus();
+}
+
 async function boot(): Promise<void> {
-  applyTheme(theme());
+  applyTheme(readStoredTheme());
   state.templateId = localStorage.getItem("templateId") || state.templateId || "professional_classic";
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeAppearance();
+  });
   window.addEventListener("popstate", () => {
     captureForm();
     persistResume();
