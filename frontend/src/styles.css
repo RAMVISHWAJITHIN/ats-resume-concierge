@@ -360,7 +360,7 @@ html[data-font]:not([data-font="default"]) {
   --heading-font: var(--app-font);
 }
 html[data-font]:not([data-font="default"]) body,
-html[data-font]:not([data-font="default"]) button,
+html[data-font]:not([data-font="default"]) button:not(.appearance-font-chip),
 html[data-font]:not([data-font="default"]) input,
 html[data-font]:not([data-font="default"]) textarea,
 html[data-font]:not([data-font="default"]) select {
@@ -669,9 +669,11 @@ footer.site {
   border-radius: 999px;
   padding: 6px 10px;
   cursor: pointer;
-  font: inherit;
   font-size: 0.8rem;
+  font-weight: inherit;
+  line-height: inherit;
 }
+.appearance-filter { font-family: inherit; }
 .appearance-filter[aria-pressed="true"], .appearance-font-chip[aria-pressed="true"] {
   border-color: var(--primary);
   background: var(--primary-soft);
@@ -707,6 +709,7 @@ footer.site {
 .appearance-font h3 { margin: 0 0 8px; font-size: 0.95rem; }
 .appearance-font-preview {
   margin: 0 0 10px;
+  min-height: 66px;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;

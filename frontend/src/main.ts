@@ -17,8 +17,10 @@ import {
   FONTS,
   THEME_CATEGORIES,
   THEMES,
+  FONT_PREVIEW_SENTENCE,
   applyFont,
   applyTheme,
+  loadFontPreviews,
   getFont,
   getTheme,
   persistFont,
@@ -232,7 +234,7 @@ function appearancePanel(): string {
         ${themes.length ? "" : `<p class="appearance-empty">No themes match that search.</p>`}
         <section class="appearance-font">
           <h3>Font</h3>
-          <p class="appearance-font-preview" style="font-family:${font.family}">The quick brown fox jumps over the lazy dog.</p>
+          <p class="appearance-font-preview" style="font-family:${font.family}">${FONT_PREVIEW_SENTENCE}</p>
           <div class="appearance-font-chips">
             ${FONTS.map((item) => `<button type="button" class="appearance-font-chip" data-font-id="${item.id}" aria-pressed="${item.id === font.id}" style="font-family:${item.family}">${escapeHtml(item.name)}</button>`).join("")}
           </div>
@@ -903,6 +905,7 @@ function bind(): void {
   });
   document.getElementById("appearance-toggle")?.addEventListener("click", () => {
     appearanceOpen = !appearanceOpen;
+    if (appearanceOpen) loadFontPreviews();
     render();
     if (appearanceOpen) document.getElementById("appearance-search")?.focus();
   });
@@ -947,6 +950,14 @@ function bind(): void {
       persistFont(next);
       render();
       document.querySelector<HTMLButtonElement>(`[data-font-id="${next}"]`)?.focus();
+    });
+    node.addEventListener("mouseenter", () => {
+      const preview = document.querySelector<HTMLElement>(".appearance-font-preview");
+      if (preview) preview.style.fontFamily = getFont(node.dataset.fontId || DEFAULT_FONT).family;
+    });
+    node.addEventListener("mouseleave", () => {
+      const preview = document.querySelector<HTMLElement>(".appearance-font-preview");
+      if (preview) preview.style.fontFamily = currentFont().family;
     });
   });
   document.querySelector<HTMLElement>(".appearance-panel")?.addEventListener("keydown", (event) => {

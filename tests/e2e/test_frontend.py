@@ -608,6 +608,32 @@ def test_appearance_panel_matches_portfolio_behavior(server: str) -> None:
         dialog.wait_for()
         assert dialog.locator("h2").inner_text() == "Appearance"
         assert "Default · Default" in dialog.inner_text()
+        page.wait_for_function(
+            """() => {
+              const playfair = document.querySelector('[data-font-id="playfair-display"]');
+              const fira = document.querySelector('[data-font-id="fira-code"]');
+              const preview = document.getElementById('ats-font-preview-link');
+              return Boolean(
+                playfair && fira && preview && preview.href.includes('text=')
+                && getComputedStyle(playfair).fontFamily.includes('Playfair Display')
+                && getComputedStyle(fira).fontFamily.includes('Fira Code')
+                && document.fonts.check('16px "Playfair Display"', 'Playfair Display')
+                && document.fonts.check('16px "Fira Code"', 'Fira Code')
+              );
+            }"""
+        )
+        chip_fonts = page.evaluate(
+            """() => ({
+              playfair: getComputedStyle(document.querySelector('[data-font-id="playfair-display"]')).fontFamily,
+              fira: getComputedStyle(document.querySelector('[data-font-id="fira-code"]')).fontFamily,
+              previewHref: document.getElementById('ats-font-preview-link')?.href || '',
+              fullHref: document.getElementById('ats-font-link')?.href || '',
+            })"""
+        )
+        assert "Playfair Display" in chip_fonts["playfair"]
+        assert "Fira Code" in chip_fonts["fira"]
+        assert "text=" in chip_fonts["previewHref"]
+        assert chip_fonts["fullHref"] == ""
         page.locator("#appearance-search").fill("ocean")
         names = page.locator(".appearance-theme-name").all_inner_texts()
         assert names == ["Ocean", "Ocean & Sunset"]
@@ -657,6 +683,9 @@ def test_appearance_panel_matches_portfolio_behavior(server: str) -> None:
         page.wait_for_function("() => getComputedStyle(document.body).fontFamily.includes('Fira Code')")
         font_family = page.evaluate("() => getComputedStyle(document.body).fontFamily")
         assert "Fira Code" in font_family
+        full_font = page.evaluate("() => document.getElementById('ats-font-link')?.href || ''")
+        assert "family=Fira+Code" in full_font
+        assert "text=" not in full_font
 
         page.locator(".appearance-panel").evaluate(
             """(panel) => {

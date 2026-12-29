@@ -62,21 +62,23 @@ export const THEMES: ThemeDefinition[] = [
 ];
 
 export const FONTS: FontDefinition[] = [
-  { id: "default", name: "Default", family: '"Source Sans 3", sans-serif' },
-  { id: "inter", name: "Inter", family: '"Inter", sans-serif', google: "Inter:wght@400;500;600;700" },
-  { id: "poppins", name: "Poppins", family: '"Poppins", sans-serif', google: "Poppins:wght@400;500;600;700" },
-  { id: "roboto", name: "Roboto", family: '"Roboto", sans-serif', google: "Roboto:wght@400;500;700" },
-  { id: "space-grotesk", name: "Space Grotesk", family: '"Space Grotesk", sans-serif', google: "Space+Grotesk:wght@400;500;600;700" },
-  { id: "outfit", name: "Outfit", family: '"Outfit", sans-serif', google: "Outfit:wght@400;500;600;700" },
-  { id: "manrope", name: "Manrope", family: '"Manrope", sans-serif', google: "Manrope:wght@400;500;600;700" },
-  { id: "montserrat", name: "Montserrat", family: '"Montserrat", sans-serif', google: "Montserrat:wght@400;500;600;700" },
-  { id: "nunito", name: "Nunito", family: '"Nunito", sans-serif', google: "Nunito:wght@400;500;600;700" },
-  { id: "lato", name: "Lato", family: '"Lato", sans-serif', google: "Lato:wght@400;700" },
-  { id: "playfair-display", name: "Playfair Display", family: '"Playfair Display", serif', google: "Playfair+Display:wght@400;600;700" },
-  { id: "fira-code", name: "Fira Code", family: '"Fira Code", monospace', google: "Fira+Code:wght@400;500;600;700" },
+  { id: "default", name: "Default", family: "'Source Sans 3', sans-serif" },
+  { id: "inter", name: "Inter", family: "'Inter', sans-serif", google: "Inter:wght@400;500;600;700" },
+  { id: "poppins", name: "Poppins", family: "'Poppins', sans-serif", google: "Poppins:wght@400;500;600;700" },
+  { id: "roboto", name: "Roboto", family: "'Roboto', sans-serif", google: "Roboto:wght@400;500;700" },
+  { id: "space-grotesk", name: "Space Grotesk", family: "'Space Grotesk', sans-serif", google: "Space+Grotesk:wght@400;500;600;700" },
+  { id: "outfit", name: "Outfit", family: "'Outfit', sans-serif", google: "Outfit:wght@400;500;600;700" },
+  { id: "manrope", name: "Manrope", family: "'Manrope', sans-serif", google: "Manrope:wght@400;500;600;700" },
+  { id: "montserrat", name: "Montserrat", family: "'Montserrat', sans-serif", google: "Montserrat:wght@400;500;600;700" },
+  { id: "nunito", name: "Nunito", family: "'Nunito', sans-serif", google: "Nunito:wght@400;500;600;700" },
+  { id: "lato", name: "Lato", family: "'Lato', sans-serif", google: "Lato:wght@400;700" },
+  { id: "playfair-display", name: "Playfair Display", family: "'Playfair Display', serif", google: "Playfair+Display:wght@400;600;700" },
+  { id: "fira-code", name: "Fira Code", family: "'Fira Code', monospace", google: "Fira+Code:wght@400;500;600;700" },
 ];
 
 const FONT_LINK_ID = "ats-font-link";
+const FONT_PREVIEW_LINK_ID = "ats-font-preview-link";
+export const FONT_PREVIEW_SENTENCE = "The quick brown fox jumps over the lazy dog.";
 
 export function isThemeId(value: string | null): boolean {
   return Boolean(value && THEMES.some((theme) => theme.id === value));
@@ -120,18 +122,34 @@ export function applyTheme(themeId: string): string {
   return theme.id;
 }
 
-export function loadFont(fontId: string): void {
-  const font = getFont(fontId);
-  if (!font.google) return;
-  const href = `https://fonts.googleapis.com/css2?family=${font.google}&display=swap`;
-  let link = document.getElementById(FONT_LINK_ID) as HTMLLinkElement | null;
+function ensureStylesheet(id: string, href: string): void {
+  let link = document.getElementById(id) as HTMLLinkElement | null;
   if (!link) {
     link = document.createElement("link");
-    link.id = FONT_LINK_ID;
+    link.id = id;
     link.rel = "stylesheet";
     document.head.appendChild(link);
   }
   if (link.href !== href) link.href = href;
+}
+
+export function loadFont(fontId: string): void {
+  const font = getFont(fontId);
+  if (!font.google) return;
+  ensureStylesheet(FONT_LINK_ID, `https://fonts.googleapis.com/css2?family=${font.google}&display=swap`);
+}
+
+export function fontPreviewText(): string {
+  return [...new Set(`${FONTS.map((font) => font.name).join("")}${FONT_PREVIEW_SENTENCE}`)].join("");
+}
+
+export function loadFontPreviews(): void {
+  const families = FONTS.map((font) => font.google).filter((value): value is string => Boolean(value));
+  if (!families.length) return;
+  const href = `https://fonts.googleapis.com/css2?${families
+    .map((family) => `family=${family}`)
+    .join("&")}&display=swap&text=${encodeURIComponent(fontPreviewText())}`;
+  ensureStylesheet(FONT_PREVIEW_LINK_ID, href);
 }
 
 export function applyFont(fontId: string): string {
