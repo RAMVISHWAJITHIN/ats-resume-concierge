@@ -45,6 +45,8 @@ SKILL_ALIASES = {
     "typescript": ["typescript", "ts"],
     "postgres": ["postgresql", "postgres"],
     "postgresql": ["postgresql", "postgres"],
+    "scikit-learn": ["scikit-learn", "sklearn", "scikit learn"],
+    "sklearn": ["scikit-learn", "sklearn", "scikit learn"],
 }
 
 VAGUE_PHRASES = [

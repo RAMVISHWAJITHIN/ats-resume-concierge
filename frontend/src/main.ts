@@ -53,7 +53,7 @@ const state = {
   resume: savedSession?.resume || null,
   resumeMarkdown: savedSession?.markdown || "",
   resumeText: savedSession?.text || "",
-  jd: "",
+  jd: savedSession?.jd || "",
   templateId: savedTemplate,
   result: null as any,
   preview: null as any,
@@ -69,7 +69,8 @@ const state = {
   toolKind: "",
   resumeLocked: Boolean(savedSession?.resume || savedSession?.text),
   resumeFile: null as File | null,
-  resumeFileName: "",
+  resumeFileName: savedSession?.resumeFileName || "",
+  jdFileName: savedSession?.jdFileName || "",
   chatQuestion: "",
   recipientName: "",
   recipientTitle: "",
@@ -79,7 +80,14 @@ const state = {
 function persistResume(): void {
   sessionStorage.setItem(
     "ats-session-resume",
-    JSON.stringify({ resume: state.resume, markdown: state.resumeMarkdown, text: state.resumeText }),
+    JSON.stringify({
+      resume: state.resume,
+      markdown: state.resumeMarkdown,
+      text: state.resumeText,
+      resumeFileName: state.resumeFileName,
+      jd: state.jd,
+      jdFileName: state.jdFileName,
+    }),
   );
 }
 
@@ -96,6 +104,8 @@ function captureForm(): void {
   const toolJd = document.getElementById("tool-jd") as HTMLTextAreaElement | null;
   const toolJds = document.getElementById("tool-jds") as HTMLTextAreaElement | null;
   const toolFile = document.getElementById("tool-resume-file") as HTMLInputElement | null;
+  const resumeFile = document.getElementById("resume-file") as HTMLInputElement | null;
+  const jdFile = document.getElementById("jd-file") as HTMLInputElement | null;
   const chatQuestion = document.getElementById("chat-question") as HTMLTextAreaElement | null;
   const recipientName = document.getElementById("recipient-name") as HTMLInputElement | null;
   const recipientTitle = document.getElementById("recipient-title") as HTMLInputElement | null;
@@ -110,6 +120,11 @@ function captureForm(): void {
     state.resumeFile = toolFile.files[0];
     state.resumeFileName = toolFile.files[0].name;
   }
+  if (resumeFile?.files?.[0]) {
+    state.resumeFile = resumeFile.files[0];
+    state.resumeFileName = resumeFile.files[0].name;
+  }
+  if (jdFile?.files?.[0]) state.jdFileName = jdFile.files[0].name;
   if (chatQuestion) state.chatQuestion = chatQuestion.value;
   if (recipientName) state.recipientName = recipientName.value;
   if (recipientTitle) state.recipientTitle = recipientTitle.value;
@@ -230,12 +245,14 @@ function optimizePage(): string {
         <div class="panel" style="padding:16px">
           <label for="resume-file">Upload resume</label>
           <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" />
+          ${state.resumeFileName ? `<p class="muted">Selected file: ${escapeHtml(state.resumeFileName)}</p>` : ""}
           <label for="resume-text" style="margin-top:12px">Or paste resume text</label>
           <textarea id="resume-text" placeholder="Paste your resume">${escapeHtml(state.resumeText)}</textarea>
         </div>
         <div class="panel" style="padding:16px">
           <label for="jd-file">Upload job description</label>
           <input id="jd-file" type="file" accept=".pdf,.docx,.txt,.md" />
+          ${state.jdFileName ? `<p class="muted">Selected file: ${escapeHtml(state.jdFileName)}</p>` : ""}
           <label for="jd-text" style="margin-top:12px">Or paste job description</label>
           <textarea id="jd-text" placeholder="Paste the job description">${escapeHtml(state.jd)}</textarea>
           <label for="template" style="margin-top:12px">Template</label>
@@ -264,6 +281,17 @@ function optimizePage(): string {
       </section>
     </section>
   `;
+}
+
+function renderMarkdown(markdown: string): string {
+  return escapeHtml(markdown || "")
+    .replace(/^### (.*)$/gm, "<h4>$1</h4>")
+    .replace(/^## (.*)$/gm, "<h3>$1</h3>")
+    .replace(/^# (.*)$/gm, "<h2>$1</h2>")
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/^- (.*)$/gm, "<li>$1</li>")
+    .replace(/(<li>.*<\/li>)/gs, "<ul>$1</ul>")
+    .replace(/\n/g, "<br/>");
 }
 
 function renderResult(): string {
@@ -318,8 +346,8 @@ function renderResult(): string {
       ${state.previewUrl ? `<iframe class="pdf-preview" title="Resume preview" src="${state.previewUrl}"></iframe>` : `<div class="preview" id="optimized-preview">${escapeHtml(result.optimized.markdown)}</div>`}
     </section>
     <section class="grid-2" style="margin-top:16px">
-      <article class="card"><h2>Original</h2><div class="preview">${escapeHtml(result.original.markdown)}</div></article>
-      <article class="card"><h2>Optimized</h2><div class="preview">${escapeHtml(result.optimized.markdown)}</div></article>
+      <article class="card"><h2>Original</h2><div class="preview rendered">${renderMarkdown(result.original.markdown)}</div></article>
+      <article class="card"><h2>Optimized</h2><div class="preview rendered">${renderMarkdown(result.optimized.markdown)}</div></article>
     </section>
     <section class="card" style="margin-top:16px">
       <h2>Review changes</h2>
@@ -491,10 +519,15 @@ function meter(percent: number): string {
 function renderMatchCard(item: any): string {
   const matched = item.matched_required || item.score?.matched_required || [];
   const missing = item.missing_required || item.score?.missing_required || [];
-  return `<article class="card"><h3>${escapeHtml(item.title || `Job ${(item.index || 0) + 1}`)}</h3>
+  const title = String(item.title || `Job ${(item.index || 0) + 1}`).replace(/^(job\s*title|title|role)\s*:\s*/i, "");
+  const education = (item.education_requirements || [])
+    .map((row: any) => `<li>Education requirement: ${escapeHtml(row.status)} — ${escapeHtml(row.requirement)}</li>`)
+    .join("");
+  return `<article class="card match-card"><h3>${escapeHtml(title)}</h3>
     ${meter(item.match_percent ?? item.score?.total ?? 0)}
     <p><strong>Matched</strong></p>${chips(matched, "matched")}
-    <p><strong>Missing</strong></p>${chips(missing, "missing")}</article>`;
+    <p><strong>Missing</strong></p>${chips(missing, "missing")}
+    ${education ? `<h4>Education</h4><ul>${education}</ul>` : ""}</article>`;
 }
 
 function renderGapResult(data: any): string {
@@ -575,7 +608,7 @@ function renderToolResult(): string {
     return `${notice}<article class="card"><h2>Answer</h2><p>${escapeHtml(data.answer)}</p></article>`;
   }
   if (state.toolKind === "match") {
-    return `${notice}<div class="grid-2">${(data.matches || [])
+    return `${notice}<div class="match-list">${(data.matches || [])
       .map((item: any) => renderMatchCard(item))
       .join("")}</div>`;
   }
@@ -680,6 +713,7 @@ async function runOptimize(): Promise<void> {
     persistResume();
     const jd = await parseJd(jdFile, jdText);
     state.jd = jd.text;
+    persistResume();
     const started = await startOptimize(state.resume, state.jd, templateId);
     let delay = 1000;
     for (;;) {
@@ -892,7 +926,7 @@ function bind(): void {
     void runTool("match", "Comparing your resume with these jobs…", async () => {
       const payload = await resumePayload();
       const raw = state.jd;
-      const job_descriptions = raw.split(/\n---\n/).map((item) => item.trim()).filter(Boolean);
+      const job_descriptions = raw.split(/\n---\n/).map((item: string) => item.trim()).filter(Boolean);
       return postJson("/api/match", { resume_text: payload.resume_text || state.resumeMarkdown, job_descriptions });
     });
   });

@@ -40,14 +40,27 @@ def inspect_pdf(
     issues: list[str] = []
     if not pdf_bytes.startswith(b"%PDF"):
         return {"passed": False, "issues": ["PDF bytes are invalid."], "page_count": 0}
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    page_count = len(reader.pages)
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        page_count = len(reader.pages)
+    except Exception:
+        return {"passed": False, "issues": ["PDF could not be parsed."], "page_count": 0}
     if page_count < 1:
         issues.append("Document has no pages.")
+        return {"passed": False, "issues": issues, "page_count": 0}
     width, height = page_size(page_name)
     extracted_pages: list[str] = []
     last_items: list[dict[str, Any]] = []
     for index, page in enumerate(reader.pages):
+        contents = page.get_contents()
+        if contents is None or not hasattr(contents, "get_data"):
+            issues.append(f"Page {index + 1} has no readable content stream.")
+        else:
+            try:
+                if not contents.get_data():
+                    issues.append(f"Page {index + 1} has an empty content stream.")
+            except Exception:
+                issues.append(f"Page {index + 1} content stream could not be read.")
         text = page.extract_text() or ""
         extracted_pages.append(text)
         if not text.strip():
@@ -84,6 +97,11 @@ def inspect_pdf(
                 missing.append(probe[:48])
     if missing:
         issues.append("Generated document is missing expected content.")
+    name_tokens = [token for token in plan.expected_tokens[:1] if token.strip()]
+    if plan.title and plan.title not in extracted and plan.title.split()[0] not in extracted:
+        issues.append("Generated PDF is missing the candidate name.")
+    elif name_tokens and name_tokens[0].split()[0] not in extracted:
+        issues.append("Generated PDF is missing expected name text.")
     unique = list(dict.fromkeys(issues))
     last_fill = 1.0
     if last_items:

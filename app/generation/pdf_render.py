@@ -202,11 +202,13 @@ class EntryRow(Flowable):
 
 class NumberedCanvas(pdfcanvas.Canvas):
     def __init__(self, *args: Any, family: str = "Liberation Serif", pagesize: tuple[float, float] | None = None, **kwargs: Any) -> None:
+        register_fonts()
         super().__init__(*args, pagesize=pagesize, **kwargs)
         self._saved_page_states: list[dict[str, Any]] = []
         self._family = family
         self._page_size = pagesize or (612.0, 792.0)
-        register_fonts()
+        self._fontname = face_name(family)
+        self._fontsize = 10
         self.setFont(face_name(family), 10)
 
     def showPage(self) -> None:
@@ -468,48 +470,4 @@ def render_pdf(
         story,
         canvasmaker=lambda *args, **kwargs: NumberedCanvas(*args, family=family, **kwargs),
     )
-    return _drop_unused_helvetica(buffer.getvalue())
-
-
-def _drop_unused_helvetica(pdf_bytes: bytes) -> bytes:
-    from pypdf import PdfReader, PdfWriter
-    from pypdf.generic import NameObject
-
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    writer = PdfWriter()
-    writer.append(reader)
-    for page in writer.pages:
-        content = page.get_contents()
-        raw = content.get_data() if content is not None else b""
-        resources = page.get("/Resources")
-        if resources is None:
-            continue
-        fonts = resources.get("/Font")
-        if fonts is None:
-            continue
-        fonts = fonts.get_object()
-        replacement = None
-        helvetica_names = []
-        for name, font in list(fonts.items()):
-            resolved = font.get_object() if hasattr(font, "get_object") else font
-            base = str(resolved.get("/BaseFont") or "")
-            if "Helvetica" in base:
-                helvetica_names.append(str(name))
-            elif replacement is None and "Liberation" in base:
-                replacement = str(name)
-        text = raw.decode("latin1", errors="ignore")
-        if replacement:
-            for name in helvetica_names:
-                text = text.replace(f"{name} ", f"{replacement} ")
-            from pypdf.generic import DecodedStreamObject
-
-            new_content = DecodedStreamObject()
-            new_content.set_data(text.encode("latin1", errors="ignore"))
-            page[NameObject("/Contents")] = new_content
-        for name in helvetica_names:
-            key = NameObject(name)
-            if key in fonts:
-                del fonts[key]
-    output = io.BytesIO()
-    writer.write(output)
-    return output.getvalue()
+    return buffer.getvalue()

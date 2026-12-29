@@ -49,3 +49,6 @@ def test_match_jobs_returns_matched_required() -> None:
     matched = [item.lower() for item in result["matches"][0]["matched_required"]]
     assert "react" in matched
     assert "python" in matched
+    assert all("bachelor" not in item for item in matched)
+    assert result["matches"][0]["education_requirements"]
+    assert "Job Title:" not in (result["matches"][0]["title"] or "")

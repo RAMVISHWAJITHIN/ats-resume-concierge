@@ -117,6 +117,7 @@ def _grammar_check_about(text: str) -> str:
         cleaned,
         flags=re.I,
     )
+    cleaned = re.sub(r"\bduring\s+([A-Z][^.]{0,60}?(?:Intern|Engineer|Developer|Manager|Analyst))\b", r"as a \1", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     if cleaned and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]

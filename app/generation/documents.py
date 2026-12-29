@@ -48,6 +48,9 @@ def _render_resume_pair(
     pages = _page_count(pdf)
     docx = render_docx(plan, template_id, tier=tier, multipage=pages > 1 or multipage)
     report = inspect_pdf(pdf, plan, margin=tier.margin, page_name=page_size)
+    if not report.get("passed"):
+        # Keep the report honest: a broken or empty PDF cannot be marked valid.
+        report["passed"] = False
     report["tier"] = tier.index
     report["template_id"] = template_id
     report["docx_text"] = inspect_docx_text(docx)

@@ -140,7 +140,7 @@ async def _feature_with_fallback(provider, llm_call, fallback_call) -> dict[str,
     try:
         result = await llm_call(provider)
         notice = getattr(provider, "last_notice", None)
-        if notice:
+        if notice and getattr(provider, "used_fallback", False):
             result["llm_notice"] = notice
         return result
     except ModelOutputError as exc:

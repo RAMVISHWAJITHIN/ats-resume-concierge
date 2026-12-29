@@ -41,14 +41,27 @@ def test_docx_bolds_only_skill_and_subject_labels() -> None:
     assert any("Communication" in bit for bit in regular_bits)
 
 
-def test_pdf_drops_unused_helvetica() -> None:
-    pdf = generate_pdf(SAMPLE_RESUME)
-    reader = PdfReader(BytesIO(pdf))
-    fonts = []
-    for page in reader.pages:
-        for font in page["/Resources"]["/Font"].values():
-            fonts.append(str(font.get("/BaseFont")))
-    assert all("Helvetica" not in name for name in fonts)
+def test_generated_pdfs_have_extractable_text() -> None:
+    from app.generation.documents import generate_cover_letter_pdf
+    from app.generation.templates import list_templates
+
+    for item in list_templates():
+        pdf = generate_pdf(SAMPLE_RESUME, item["id"])
+        reader = PdfReader(BytesIO(pdf))
+        assert len(reader.pages) >= 1
+        contents = reader.pages[0].get_contents()
+        assert contents is not None and hasattr(contents, "get_data")
+        assert contents.get_data()
+        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        assert "Jordan Hale" in text
+        assert "Northwind Analytics" in text
+    cover = generate_cover_letter_pdf(
+        "I am applying for the Software Engineer role.\n\nThank you for your consideration.",
+        resume=SAMPLE_RESUME,
+    )
+    cover_text = "\n".join((page.extract_text() or "") for page in PdfReader(BytesIO(cover)).pages)
+    assert "Jordan Hale" in cover_text
+    assert "Dear Hiring Manager" in cover_text
 
 
 def test_project_description_is_not_repeated_as_bullet() -> None:

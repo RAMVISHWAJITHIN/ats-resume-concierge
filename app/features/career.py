@@ -103,21 +103,43 @@ def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
     }
 
 
+def _split_education(items: list[str], jd, resume: ResumeDocument) -> tuple[list[str], list[dict[str, str]]]:
+    from app.scoring.ats import education_requirement_status
+
+    skills: list[str] = []
+    education: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        if _is_education_requirement(item, jd):
+            key = item.lower()
+            if key not in seen:
+                education.append({"requirement": item, "status": education_requirement_status(resume, item)})
+                seen.add(key)
+        else:
+            skills.append(item)
+    return skills, education
+
+
 def match_jobs(resume: ResumeDocument, job_descriptions: list[str]) -> dict[str, Any]:
     results = []
     markdown = resume_to_markdown(resume)
     for index, jd_text in enumerate(job_descriptions):
         jd = analyze_job_description(jd_text)
         score = score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
+        matched_skills, matched_edu = _split_education(score.matched_required, jd, resume)
+        missing_skills, missing_edu = _split_education(score.missing_required, jd, resume)
+        title = jd.title or f"Job {index + 1}"
+        title = re.sub(r"^(job\s*title|title|role)\s*:\s*", "", title, flags=re.I).strip()
         results.append(
             {
                 "index": index,
-                "title": jd.title,
+                "title": title,
                 "seniority": jd.seniority,
                 "score": score.model_dump(),
                 "match_percent": score.total,
-                "matched_required": score.matched_required,
-                "missing_required": score.missing_required,
+                "matched_required": matched_skills,
+                "missing_required": missing_skills,
+                "education_requirements": matched_edu + missing_edu,
             }
         )
     results.sort(key=lambda item: item["score"]["total"], reverse=True)
@@ -290,18 +312,23 @@ async def generate_cover_letter(
 ) -> dict[str, Any]:
     jd = analyze_job_description(jd_text)
     name = resume.contact.name or "Candidate"
-    role = jd.title or "the role"
+    role = re.sub(r"^(job\s*title|title|role)\s*:\s*", "", jd.title or "the role", flags=re.I).strip() or "the role"
     evidenced = ", ".join(resume.technical_skills[:6]) or "the experience listed on my resume"
-    fallback = (
-        f"Dear Hiring Manager,\n\n"
-        f"I am applying for {role}. My background includes {evidenced}. "
-        f"The attached resume lists the employers, projects, and education I can discuss in detail.\n\n"
-        f"Thank you for your consideration.\n{name}\n"
-    )
+    employer = resume.experience[0].employer if resume.experience else ""
+    fallback_paragraphs = [
+        f"I am applying for {role}. My background includes {evidenced}.",
+        (
+            f"At {employer}, I did the work listed on my resume and can discuss those responsibilities in detail."
+            if employer
+            else "The attached resume lists the employers, projects, and education I can discuss in detail."
+        ),
+        "Thank you for your consideration.",
+    ]
+    fallback = "Dear Hiring Manager,\n\n" + "\n\n".join(fallback_paragraphs) + f"\n{name}\n"
     if provider is None:
         return {
             "cover_letter": fallback,
-            "paragraphs": [part.strip() for part in fallback.split("\n\n") if part.strip()],
+            "paragraphs": fallback_paragraphs,
             "llm_used": False,
             "validation_issues": [],
         }
@@ -323,13 +350,55 @@ async def generate_cover_letter(
     issues = validate_claims(resume, letter)
     if any(issue.severity == "block" for issue in issues):
         letter = fallback
-        paragraphs = [part.strip() for part in fallback.split("\n\n") if part.strip()]
+        paragraphs = fallback_paragraphs
     return {
         "cover_letter": letter,
         "paragraphs": paragraphs,
         "llm_used": True,
         "validation_issues": [issue.model_dump() for issue in issues],
     }
+
+
+def _ground_interview_questions(payload: dict[str, Any], resume: ResumeDocument) -> dict[str, Any]:
+    source = " ".join(
+        [
+            resume.raw_text,
+            resume.summary,
+            " ".join(resume.technical_skills),
+            " ".join(bullet for job in resume.experience for bullet in job.bullets),
+            " ".join(project.name + " " + project.description + " " + " ".join(project.bullets) for project in resume.projects),
+        ]
+    ).lower()
+    academic_ok = "academic" in source
+    grounded: dict[str, Any] = {}
+    for key, value in payload.items():
+        if not isinstance(value, list):
+            grounded[key] = value
+            continue
+        items = []
+        for item in value:
+            if isinstance(item, str):
+                text = item if academic_ok else re.sub(r"\bacademic\s+", "", item, flags=re.I)
+                items.append(text)
+                continue
+            if not isinstance(item, dict):
+                continue
+            question = str(item.get("question") or "")
+            if not academic_ok:
+                question = re.sub(r"\bacademic\s+", "", question, flags=re.I)
+            points = []
+            for point in item.get("answer_points") or []:
+                text = str(point)
+                tokens = [tok for tok in re.findall(r"[A-Za-z][A-Za-z0-9+.#-]{2,}", text) if tok.lower() not in {"the", "and", "your", "resume", "with", "from"}]
+                if tokens and not any(tok.lower() in source for tok in tokens[:4]):
+                    continue
+                points.append(text)
+            if not points:
+                skill = resume.technical_skills[0] if resume.technical_skills else "the experience listed on the resume"
+                points = [f"Use only evidence from the resume, such as {skill}."]
+            items.append({"question": question, "why": item.get("why") or "", "answer_points": points})
+        grounded[key] = items
+    return grounded
 
 
 async def interview_prep(
@@ -427,7 +496,7 @@ async def interview_prep(
         ),
         schema_name="interview",
     )
-    return {"questions": payload, "llm_used": True}
+    return {"questions": _ground_interview_questions(payload, resume), "llm_used": True}
 
 
 async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None) -> dict[str, Any]:
@@ -462,7 +531,11 @@ async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None
             "llm_used": True,
             "validation_issues": [i.model_dump() for i in issues],
         }
-    payload["about"] = _without_gender(_grammar_check_about(_clean_summary(str(payload.get("about") or about))))
+    about_text = _without_gender(_grammar_check_about(_clean_summary(str(payload.get("about") or about))))
+    for job in resume.experience:
+        if job.title:
+            about_text = re.sub(rf"\bduring\s+{re.escape(job.title)}\b", f"as a {job.title}", about_text, flags=re.I)
+    payload["about"] = about_text
     payload["headline"] = _without_gender(str(payload.get("headline") or headline))
     model_bullets = payload.get("experience_bullets") or source_bullets
     payload["experience_bullets"] = [_strengthen_bullet(str(item)) for item in model_bullets]

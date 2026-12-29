@@ -206,6 +206,10 @@ footer.site {
 .badge.medium { color: var(--warn); }
 .note { font-size: 0.85rem; color: var(--muted); }
 .priority-list { display: grid; gap: 8px; }
+.match-list { display: grid; gap: 16px; }
+.match-card { width: 100%; }
+.preview.rendered { white-space: normal; }
+.preview.rendered ul { margin: 8px 0; padding-left: 18px; }
 
 @media (max-width: 860px) {
   .hero, .workspace, .grid-3, .grid-2 { grid-template-columns: 1fr; }
