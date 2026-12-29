@@ -208,6 +208,10 @@ footer.site {
 .priority-list { display: grid; gap: 8px; }
 .match-list { display: grid; gap: 16px; }
 .match-card { width: 100%; }
+.file-picker { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.file-picker input[type="file"] { width: 8.6rem; color: transparent; }
+.file-picker input[type="file"]::file-selector-button { margin-right: 8px; color: var(--ink); }
+.file-picker span { color: var(--muted); }
 .preview.rendered { white-space: normal; }
 .preview.rendered ul { margin: 8px 0; padding-left: 18px; }
 

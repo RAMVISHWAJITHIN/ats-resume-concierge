@@ -52,7 +52,10 @@ const state = {
   metaLoading: true,
   resume: savedSession?.resume || null,
   resumeMarkdown: savedSession?.markdown || "",
-  resumeText: savedSession?.text || "",
+  resumeText: String(savedSession?.resume?.raw_text || savedSession?.text || "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\*\*/g, "")
+    .trim(),
   jd: savedSession?.jd || "",
   templateId: savedTemplate,
   result: null as any,
@@ -97,6 +100,36 @@ function persistTemplate(id: string): void {
   localStorage.setItem("templateId", id);
 }
 
+function adoptField(el: HTMLTextAreaElement | null, current: string): string {
+  if (!el) return current;
+  const value = el.value;
+  if (!value.trim() && current.trim() && el.dataset.hydrated !== "1") return current;
+  return value;
+}
+
+function markHydratedFields(): void {
+  document.querySelectorAll<HTMLTextAreaElement>("#resume-text, #jd-text, #tool-resume, #tool-jd, #tool-jds").forEach((el) => {
+    el.dataset.hydrated = el.value.trim() ? "1" : "0";
+  });
+}
+
+function fillTextarea(id: string, value: string): void {
+  const el = document.getElementById(id) as HTMLTextAreaElement | null;
+  if (el && value) {
+    el.value = value;
+    el.dataset.hydrated = "1";
+  }
+}
+
+function plainResumeText(parsed: any): string {
+  const raw = String(parsed?.resume?.raw_text || "").trim();
+  if (raw) return raw;
+  return String(parsed?.markdown || "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\*\*/g, "")
+    .trim();
+}
+
 function captureForm(): void {
   const resumeText = document.getElementById("resume-text") as HTMLTextAreaElement | null;
   const toolResume = document.getElementById("tool-resume") as HTMLTextAreaElement | null;
@@ -111,11 +144,11 @@ function captureForm(): void {
   const recipientTitle = document.getElementById("recipient-title") as HTMLInputElement | null;
   const recipientCompany = document.getElementById("recipient-company") as HTMLInputElement | null;
   const template = document.getElementById("template") as HTMLSelectElement | null;
-  if (resumeText) state.resumeText = resumeText.value;
-  if (toolResume && (toolResume.value.trim() || !state.resumeText.trim())) state.resumeText = toolResume.value;
-  if (jdText) state.jd = jdText.value;
-  if (toolJd) state.jd = toolJd.value;
-  if (toolJds) state.jd = toolJds.value;
+  state.resumeText = adoptField(resumeText, state.resumeText);
+  state.resumeText = adoptField(toolResume, state.resumeText);
+  state.jd = adoptField(jdText, state.jd);
+  state.jd = adoptField(toolJd, state.jd);
+  state.jd = adoptField(toolJds, state.jd);
   if (toolFile?.files?.[0]) {
     state.resumeFile = toolFile.files[0];
     state.resumeFileName = toolFile.files[0].name;
@@ -148,6 +181,8 @@ function currentRoute(): Route | "/not-found" {
 }
 
 function navigate(path: string): void {
+  captureForm();
+  persistResume();
   history.pushState({}, "", path);
   render();
 }
@@ -244,15 +279,19 @@ function optimizePage(): string {
       <div class="workspace">
         <div class="panel" style="padding:16px">
           <label for="resume-file">Upload resume</label>
-          <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" />
-          ${state.resumeFileName ? `<p class="muted">Selected file: ${escapeHtml(state.resumeFileName)}</p>` : ""}
+          <div class="file-picker">
+            <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" />
+            <span>${escapeHtml(state.resumeFileName || "No file chosen")}</span>
+          </div>
           <label for="resume-text" style="margin-top:12px">Or paste resume text</label>
           <textarea id="resume-text" placeholder="Paste your resume">${escapeHtml(state.resumeText)}</textarea>
         </div>
         <div class="panel" style="padding:16px">
           <label for="jd-file">Upload job description</label>
-          <input id="jd-file" type="file" accept=".pdf,.docx,.txt,.md" />
-          ${state.jdFileName ? `<p class="muted">Selected file: ${escapeHtml(state.jdFileName)}</p>` : ""}
+          <div class="file-picker">
+            <input id="jd-file" type="file" accept=".pdf,.docx,.txt,.md" />
+            <span>${escapeHtml(state.jdFileName || "No file chosen")}</span>
+          </div>
           <label for="jd-text" style="margin-top:12px">Or paste job description</label>
           <textarea id="jd-text" placeholder="Paste the job description">${escapeHtml(state.jd)}</textarea>
           <label for="template" style="margin-top:12px">Template</label>
@@ -380,8 +419,7 @@ function resumeInputs(includeFile = true): string {
     : "";
   return `
     ${reuse}
-    ${includeFile ? `<label for="tool-resume-file">Upload resume</label><input id="tool-resume-file" type="file" accept=".pdf,.docx,.txt,.md" />` : ""}
-    ${state.resumeFileName ? `<p class="muted">Selected file: ${escapeHtml(state.resumeFileName)}</p>` : ""}
+    ${includeFile ? `<label for="tool-resume-file">Upload resume</label><div class="file-picker"><input id="tool-resume-file" type="file" accept=".pdf,.docx,.txt,.md" /><span>${escapeHtml(state.resumeFileName || "No file chosen")}</span></div>` : ""}
     <label for="tool-resume" style="margin-top:12px">Or paste resume text</label>
     <textarea id="tool-resume" placeholder="Paste your resume">${escapeHtml(state.resumeText)}</textarea>
   `;
@@ -709,10 +747,13 @@ async function runOptimize(): Promise<void> {
     const parsed = await parseResume(resumeFile, resumeText);
     state.resume = parsed.resume;
     state.resumeMarkdown = parsed.markdown;
+    state.resumeText = plainResumeText(parsed) || resumeText;
+    fillTextarea("resume-text", state.resumeText);
     state.resumeLocked = true;
     persistResume();
     const jd = await parseJd(jdFile, jdText);
     state.jd = jd.text;
+    fillTextarea("jd-text", state.jd);
     persistResume();
     const started = await startOptimize(state.resume, state.jd, templateId);
     let delay = 1000;
@@ -779,6 +820,31 @@ function bind(): void {
     render();
   });
   document.getElementById("tailor-btn")?.addEventListener("click", () => void runOptimize());
+  document.querySelectorAll<HTMLTextAreaElement>("#resume-text, #jd-text, #tool-resume, #tool-jd, #tool-jds").forEach((el) => {
+    el.addEventListener("input", () => {
+      el.dataset.hydrated = "1";
+    });
+  });
+  const showFileName = (inputId: string, assign: (file: File) => void) => {
+    document.getElementById(inputId)?.addEventListener("change", (event) => {
+      const file = (event.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      assign(file);
+      const span = (event.target as HTMLElement).parentElement?.querySelector("span");
+      if (span) span.textContent = file.name;
+    });
+  };
+  showFileName("resume-file", (file) => {
+    state.resumeFile = file;
+    state.resumeFileName = file.name;
+  });
+  showFileName("jd-file", (file) => {
+    state.jdFileName = file.name;
+  });
+  showFileName("tool-resume-file", (file) => {
+    state.resumeFile = file;
+    state.resumeFileName = file.name;
+  });
   document.querySelectorAll("[data-download]").forEach((node) => {
     node.addEventListener("click", () => {
       const format = (node as HTMLElement).dataset.download || "pdf";
@@ -817,7 +883,8 @@ function bind(): void {
     const parsed = await parseResume(file, state.resumeText);
     state.resume = parsed.resume;
     state.resumeMarkdown = parsed.markdown;
-    if (!state.resumeText.trim()) state.resumeText = parsed.markdown;
+    state.resumeText = plainResumeText(parsed) || state.resumeText;
+    fillTextarea("tool-resume", state.resumeText);
     state.resumeLocked = true;
     persistResume();
     return { resume: parsed.resume, resume_text: state.resumeText || parsed.markdown };
@@ -961,6 +1028,7 @@ function render(): void {
   captureForm();
   root.innerHTML = layout(pageContent());
   bind();
+  markHydratedFields();
 }
 
 async function loadMeta(): Promise<void> {
@@ -981,7 +1049,11 @@ async function loadMeta(): Promise<void> {
 async function boot(): Promise<void> {
   applyTheme(theme());
   state.templateId = localStorage.getItem("templateId") || state.templateId || "professional_classic";
-  window.addEventListener("popstate", render);
+  window.addEventListener("popstate", () => {
+    captureForm();
+    persistResume();
+    render();
+  });
   render();
   await loadMeta();
 }

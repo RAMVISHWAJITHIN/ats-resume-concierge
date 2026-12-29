@@ -164,6 +164,30 @@ def test_project_bullet_does_not_repeat_description() -> None:
     assert "Course planning app." not in tailored.document.projects[0].bullets
 
 
+def test_model_tailor_rewrites_responsible_for_and_duplicate_project_bullets() -> None:
+    resume = parse_resume_text(
+        "Sam\n\nExperience\nIntern at Acme\n2024 - 2025\n- Responsible for weekly vendor check-ins.\n\n"
+        "Projects\nPlanner\nCourse planning app.\n- Built the planner in Python.\n"
+    )
+    tailored = apply_model_tailor(
+        resume,
+        {
+            "experience": [{"bullets": ["Responsible for weekly vendor check-ins."]}],
+            "projects": [
+                {
+                    "bullets": [
+                        "Course planning app.",
+                        "Built the planner in Python.",
+                        "Built the planner in Python.",
+                    ]
+                }
+            ],
+        },
+    )
+    assert "Responsible for" not in " ".join(tailored.document.experience[0].bullets)
+    assert tailored.document.projects[0].bullets == ["Built the planner in Python."]
+
+
 @pytest.mark.asyncio
 async def test_summary_drops_inferred_pronouns() -> None:
     resume = parse_resume_text(EXPERIENCED)

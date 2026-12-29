@@ -302,3 +302,106 @@ def test_result_pages_are_human_readable(server: str) -> None:
         page.locator("summary").first.wait_for(timeout=15000)
         _assert_no_json(page)
         browser.close()
+
+
+def test_optimize_uploaded_inputs_persist_and_navigate_to_match(server: str, tmp_path: Path) -> None:
+    import json
+
+    from playwright.sync_api import sync_playwright
+    from tests.conftest import make_docx, make_pdf
+
+    resume_text = (
+        "Alex Rivera\nalex.rivera@example.com\n\nSkills\nPython, FastAPI\n\n"
+        "Experience\nEngineer at Northwind\nJan 2021 - Present\n- Developed FastAPI services.\n"
+    )
+    jd_text = "Senior Backend Engineer\nRequired: Python, FastAPI, PostgreSQL.\nKeep this JD after optimize."
+    resume_path = tmp_path / "alex-rivera.pdf"
+    jd_path = tmp_path / "backend-jd.docx"
+    resume_path.write_bytes(make_pdf(resume_text))
+    jd_path.write_bytes(make_docx(jd_text))
+
+    score = {
+        "total": 72,
+        "qualification_total": 72,
+        "weights": {},
+        "subscores": {
+            "required_keywords": 70,
+            "technical_skills": 70,
+            "experience": 70,
+            "projects": 70,
+            "education": 70,
+            "formatting": 70,
+        },
+        "required_coverage": 70,
+        "preferred_coverage": 50,
+        "matched_required": ["Python"],
+        "missing_required": [],
+        "matched_preferred": [],
+        "missing_preferred": [],
+        "weak_bullets": [],
+        "vague_language": [],
+        "repeated_words": [],
+        "recommendations": [],
+        "disclaimer": "ATS scores are estimates.",
+    }
+    resume = {"contact": {"name": "Alex Rivera"}, "raw_text": resume_text}
+    result = {
+        "original": {"resume": resume, "markdown": resume_text, "score": score},
+        "optimized": {
+            "resume": resume,
+            "markdown": resume_text,
+            "score": score,
+            "changes": [],
+            "follow_up_questions": [],
+        },
+        "llm_used": False,
+        "template_id": "professional_classic",
+    }
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.route(
+            "**/api/optimize",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"job_id": "mock-job", "status": "queued"}),
+            ),
+        )
+        page.route(
+            "**/api/jobs/**",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "job_id": "mock-job",
+                        "status": "completed",
+                        "percent": 100,
+                        "message": "Optimization complete",
+                        "result": result,
+                    }
+                ),
+            ),
+        )
+        page.route(
+            "**/api/preview",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"page_count": 1, "validation": {"passed": True, "issues": []}, "pdf_base64": ""}),
+            ),
+        )
+        page.goto(server + "/optimize")
+        page.locator("#resume-file").set_input_files(str(resume_path))
+        page.locator("#jd-file").set_input_files(str(jd_path))
+        page.get_by_role("button", name="Tailor My Resume").click()
+        page.get_by_text("Optimized estimate").wait_for(timeout=20000)
+        assert page.locator("#resume-text").input_value().strip()
+        assert page.locator("#jd-text").input_value().strip()
+        assert "Keep this JD after optimize." in page.locator("#jd-text").input_value()
+        page.get_by_role("link", name="Job match").click()
+        page.get_by_role("heading", name="Job match analyzer").wait_for()
+        assert "Keep this JD after optimize." in page.locator("#tool-jds").input_value()
+        browser.close()
