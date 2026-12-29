@@ -1,0 +1,12 @@
+flowchart TB
+  Resume["Resume text"]
+  JD["Job description"]
+  Strip["Contact details removed<br/>before the model prompt"]
+  Model["Model JSON"]
+  Check["Claim check against<br/>the original resume"]
+  Doc["Rendered document<br/>with contact restored"]
+
+  Resume --> Strip
+  JD --> Strip
+  Strip --> Model --> Check --> Doc
+  Resume --> Check

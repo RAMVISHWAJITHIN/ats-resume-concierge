@@ -1,0 +1,12 @@
+flowchart TD
+  Upload["Upload or paste resume"]
+  Guard["Upload checks and<br/>security checkpoint"]
+  Parse["Structured resume"]
+  JD["Job description analysis"]
+  Base["Baseline ATS score"]
+  Tailor["Deterministic tailor,<br/>then optional AI passes"]
+  Claims["Claim validation"]
+  Rescore["Re-score and diff"]
+  Render["Template PDF and DOCX"]
+
+  Upload --> Guard --> Parse --> JD --> Base --> Tailor --> Claims --> Rescore --> Render

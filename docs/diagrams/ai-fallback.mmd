@@ -1,0 +1,24 @@
+flowchart TD
+  Start["AI request"]
+  Gemini{"GOOGLE_API_KEY set?"}
+  Primary["Gemini primary model"]
+  Retry["Retry retryable errors<br/>with backoff"]
+  Fallback["Gemini fallback model"]
+  Groq{"GROQ_API_KEY set?"}
+  GroqCall["Groq model"]
+  Deterministic["Evidence-preserving<br/>deterministic result"]
+  Done["Return result"]
+
+  Start --> Gemini
+  Gemini -->|no| Deterministic
+  Gemini -->|yes| Primary
+  Primary -->|success| Done
+  Primary -->|retryable failure| Retry
+  Retry -->|still failing| Fallback
+  Fallback -->|success| Done
+  Fallback -->|failure| Groq
+  Groq -->|yes| GroqCall
+  Groq -->|no| Deterministic
+  GroqCall -->|success| Done
+  GroqCall -->|failure| Deterministic
+  Deterministic --> Done

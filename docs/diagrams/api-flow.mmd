@@ -1,0 +1,17 @@
+sequenceDiagram
+  participant UI as Browser
+  participant API as FastAPI
+  participant Job as In-memory job
+  UI->>API: POST /api/parse
+  API-->>UI: resume and markdown
+  UI->>API: POST /api/optimize
+  API-->>UI: job_id and queued
+  API->>Job: run optimization
+  loop until completed or failed
+    UI->>API: GET /api/jobs/job_id
+    API-->>UI: status, percent, result
+  end
+  UI->>API: POST /api/preview
+  API-->>UI: pdf_base64 and validation
+  UI->>API: POST /api/export
+  API-->>UI: PDF or DOCX bytes
