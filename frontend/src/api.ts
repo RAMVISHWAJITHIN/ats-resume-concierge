@@ -1,0 +1,77 @@
+const API_BASE = "";
+
+async function parseResponse(response: Response): Promise<any> {
+  const contentType = response.headers.get("content-type") || "";
+  if (!response.ok) {
+    let detail = `Request failed (${response.status})`;
+    try {
+      const data = await response.json();
+      detail = data.detail || detail;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail);
+  }
+  if (contentType.includes("application/json")) {
+    return response.json();
+  }
+  return response;
+}
+
+export async function getMeta(): Promise<any> {
+  return parseResponse(await fetch(`${API_BASE}/api/meta`));
+}
+
+export async function parseResume(file: File | null, text: string): Promise<any> {
+  const body = new FormData();
+  if (file) body.append("file", file);
+  if (text) body.append("text", text);
+  return parseResponse(await fetch(`${API_BASE}/api/parse`, { method: "POST", body }));
+}
+
+export async function parseJd(file: File | null, text: string): Promise<any> {
+  const body = new FormData();
+  if (file) body.append("file", file);
+  if (text) body.append("text", text);
+  return parseResponse(await fetch(`${API_BASE}/api/parse-jd`, { method: "POST", body }));
+}
+
+export async function startOptimize(resume: unknown, jobDescription: string, templateId: string): Promise<any> {
+  return parseResponse(
+    await fetch(`${API_BASE}/api/optimize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resume, job_description: jobDescription, template_id: templateId }),
+    }),
+  );
+}
+
+export async function pollJob(jobId: string): Promise<any> {
+  return parseResponse(await fetch(`${API_BASE}/api/jobs/${jobId}`));
+}
+
+export async function postJson(path: string, payload: unknown): Promise<any> {
+  return parseResponse(
+    await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function downloadExport(resume: unknown, templateId: string, format: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resume, template_id: templateId, format }),
+  });
+  if (!response.ok) throw new Error("Download failed");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `resume.${format === "md" ? "md" : format}`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
