@@ -1,0 +1,16 @@
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e5f3ee", "primaryBorderColor": "#0f6e56", "primaryTextColor": "#1f2421", "lineColor": "#0f6e56"}}}%%
+flowchart TB
+  Browser["Browser UI<br/>vanilla TypeScript"]
+  API["FastAPI<br/>same origin /api"]
+  Pipeline["Parse, score, tailor,<br/>validate, render"]
+  AI["Gemini primary<br/>Gemini fallback<br/>optional Groq"]
+  Files["PDF and DOCX<br/>ReportLab and python-docx"]
+
+  Browser -->|"JSON or multipart"| API
+  API --> Pipeline
+  Pipeline -->|"only when a key is configured"| AI
+  Pipeline --> Files
+  Files -->|"preview or download"| Browser
+
+  classDef node fill:#e5f3ee,stroke:#0f6e56,color:#1f2421
+  class Browser,API,Pipeline,AI,Files node

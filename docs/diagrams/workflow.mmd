@@ -1,0 +1,16 @@
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e5f3ee", "primaryBorderColor": "#0f6e56", "primaryTextColor": "#1f2421", "lineColor": "#0f6e56"}}}%%
+flowchart TD
+  Open["Open the site"]
+  Upload["Upload PDF, DOCX, or TXT<br/>or paste resume text"]
+  JD["Paste or upload the job description"]
+  Optimize["Start optimization"]
+  Poll["Poll job progress"]
+  Review["Review score, diff,<br/>and validated preview"]
+  Download["Download PDF, DOCX,<br/>Markdown, or TXT"]
+  Tools["Optional tools:<br/>analyze, match, cover letter, interview"]
+
+  Open --> Upload --> JD --> Optimize --> Poll --> Review --> Download
+  Review --> Tools
+
+  classDef node fill:#e5f3ee,stroke:#0f6e56,color:#1f2421
+  class Open,Upload,JD,Optimize,Poll,Review,Download,Tools node
