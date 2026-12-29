@@ -62,6 +62,34 @@ def test_generated_pdfs_have_extractable_text() -> None:
     cover_text = "\n".join((page.extract_text() or "") for page in PdfReader(BytesIO(cover)).pages)
     assert "Jordan Hale" in cover_text
     assert "Dear Hiring Manager" in cover_text
+    assert "Thank you for your consideration." in cover_text
+
+
+def test_cover_signoff_strips_only_whole_closing_lines() -> None:
+    from app.generation.cover import parse_legacy_letter, split_body_paragraphs
+    from app.generation.documents import generate_cover_letter_docx, generate_cover_letter_pdf
+    from app.schemas import ContactInfo
+
+    kept = split_body_paragraphs(["Thank you for your consideration."], "Jordan Hale")
+    assert kept == ["Thank you for your consideration."]
+    assert split_body_paragraphs(["Thank you,\nJordan Hale"], "Jordan Hale") == []
+    assert split_body_paragraphs(["Sincerely,"], "Jordan Hale") == []
+
+    parsed = parse_legacy_letter(
+        "Thank you for your consideration.\n\nThank you,\nJordan Hale\n\nSincerely,",
+        ContactInfo(name="Jordan Hale"),
+    )
+    paragraphs = parsed["paragraphs"]
+    assert paragraphs == ["Thank you for your consideration."]
+
+    letter = "I am applying for the Software Engineer role.\n\nThank you for your consideration.\n\nThank you,\nJordan Hale\n\nSincerely,"
+    pdf_bytes = generate_cover_letter_pdf(letter, resume=SAMPLE_RESUME)
+    pdf_text = "\n".join((page.extract_text() or "") for page in PdfReader(BytesIO(pdf_bytes)).pages)
+    docx = Document(BytesIO(generate_cover_letter_docx(letter, resume=SAMPLE_RESUME)))
+    docx_text = "\n".join(p.text for p in docx.paragraphs)
+    assert "Thank you for your consideration." in pdf_text
+    assert "Thank you for your consideration." in docx_text
+    assert "for your consideration." not in pdf_text.replace("Thank you for your consideration.", "")
 
 
 def test_project_description_is_not_repeated_as_bullet() -> None:

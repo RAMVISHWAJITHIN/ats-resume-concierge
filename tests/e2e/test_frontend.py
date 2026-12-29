@@ -504,21 +504,25 @@ def test_cover_letter_retry_does_not_rerun_optimize(server: str) -> None:
                 body=json.dumps({"job_id": "mock-job", "status": "queued"}),
             )
 
+        held_cover: list = []
+
+        def cover_body() -> str:
+            return json.dumps(
+                {
+                    "cover_letter": "Dear Hiring Manager,\n\nI am applying for Backend Engineer.",
+                    "paragraphs": ["I am applying for Backend Engineer."],
+                    "llm_used": False,
+                    "llm_notice": "The configured Gemini model is unavailable. Results use evidence-preserving wording from your resume, without Gemini rewriting.",
+                    "ai_provider": None,
+                }
+            )
+
         def handle_cover(route):
             cover_calls["count"] += 1
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
-                        "cover_letter": "Dear Hiring Manager,\n\nI am applying for Backend Engineer.",
-                        "paragraphs": ["I am applying for Backend Engineer."],
-                        "llm_used": False,
-                        "llm_notice": "The configured Gemini model is unavailable. Results use evidence-preserving wording from your resume, without Gemini rewriting.",
-                        "ai_provider": None,
-                    }
-                ),
-            )
+            if cover_calls["count"] == 1:
+                route.fulfill(status=200, content_type="application/json", body=cover_body())
+                return
+            held_cover.append(route)
 
         page.route("**/api/optimize", handle_optimize)
         page.route(
@@ -557,6 +561,8 @@ def test_cover_letter_retry_does_not_rerun_optimize(server: str) -> None:
         page.get_by_role("button", name="Retry with AI").wait_for(timeout=10000)
         page.get_by_role("button", name="Retry with AI").click()
         page.locator("#tool-loading .loading-state").wait_for(timeout=5000)
+        assert held_cover, "Cover-letter retry request was not held"
+        held_cover[0].fulfill(status=200, content_type="application/json", body=cover_body())
         page.get_by_role("button", name="Retry with AI").wait_for(timeout=10000)
         assert cover_calls["count"] >= 2
         assert optimize_calls["count"] == 1

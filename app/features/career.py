@@ -305,11 +305,30 @@ async def generate_summary(resume: ResumeDocument, provider: LLMProvider | None)
     }
 
 
-def _sentence_from_bullet(bullet: str) -> str:
+def _first_person_clause(bullet: str) -> str:
     text = re.sub(r"\s+", " ", bullet).strip().rstrip(".")
     if not text:
         return ""
-    return text[0].lower() + text[1:] if text[0].isupper() and not text[:2].isupper() else text
+    responsible = re.match(r"^responsible for\s+(.*)$", text, re.I)
+    if responsible:
+        rest = responsible.group(1).strip()
+        if rest:
+            rest = rest[0].lower() + rest[1:]
+            return f"I worked on {rest}"
+        return "I handled the work listed on my resume"
+    if re.match(r"^i\s+", text, re.I):
+        return "I " + text.split(None, 1)[1]
+    return "I " + text[0].lower() + text[1:]
+
+
+def _role_with_article(title: str) -> str:
+    cleaned = title.strip()
+    if not cleaned:
+        return "a professional"
+    if re.match(r"^(a|an|the)\s+", cleaned, re.I):
+        return cleaned
+    article = "an" if cleaned[0].lower() in "aeiou" else "a"
+    return f"{article} {cleaned}"
 
 
 def _deterministic_cover_paragraphs(resume: ResumeDocument, role: str) -> list[str]:
@@ -322,19 +341,19 @@ def _deterministic_cover_paragraphs(resume: ResumeDocument, role: str) -> list[s
 
     job = resume.experience[0] if resume.experience else None
     if job:
-        role_bits = [bit for bit in [job.title, f"at {job.employer}" if job.employer else ""] if bit]
-        lead = " ".join(role_bits) if role_bits else "my recent role"
-        bullets = [_sentence_from_bullet(item) for item in job.bullets[:2] if item.strip()]
-        if bullets:
-            detail = bullets[0] if len(bullets) == 1 else f"{bullets[0]}, and {bullets[1]}"
-            paragraphs.append(f"As {lead}, I {detail}.")
+        title = _role_with_article(job.title) if job.title else "a professional"
+        lead = f"{title} at {job.employer}" if job.employer else title
+        clauses = [_first_person_clause(item) for item in job.bullets[:2] if item.strip()]
+        if clauses:
+            detail = clauses[0] if len(clauses) == 1 else f"{clauses[0]}, and {clauses[1]}"
+            paragraphs.append(f"As {lead}, {detail}.")
         else:
             paragraphs.append(f"My resume lists my work as {lead}.")
     elif resume.projects:
         project = resume.projects[0]
-        detail = project.description or (project.bullets[0] if project.bullets else "")
+        detail = project.bullets[0] if project.bullets else project.description
         if detail:
-            paragraphs.append(f"One project on my resume is {project.name}: {detail.rstrip('.')}.")
+            paragraphs.append(f"In my {project.name} project, {_first_person_clause(detail)}.")
         else:
             paragraphs.append(f"One project on my resume is {project.name}.")
 
@@ -342,7 +361,7 @@ def _deterministic_cover_paragraphs(resume: ResumeDocument, role: str) -> list[s
         project = resume.projects[0]
         detail = project.bullets[0] if project.bullets else project.description
         if detail:
-            paragraphs.append(f"My resume also lists {project.name}, including {_sentence_from_bullet(detail)}.")
+            paragraphs.append(f"In my {project.name} project, {_first_person_clause(detail)}.")
         else:
             paragraphs.append(f"My resume also lists {project.name}.")
     elif resume.education:

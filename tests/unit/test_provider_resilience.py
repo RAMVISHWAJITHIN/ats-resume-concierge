@@ -237,6 +237,40 @@ async def test_deterministic_cover_letter_uses_resume_items() -> None:
     assert result["llm_used"] is False
 
 
+@pytest.mark.asyncio
+async def test_deterministic_cover_letter_grammar_on_sample_resume() -> None:
+    from app.features.career import generate_cover_letter
+    from app.schemas import ContactInfo, ExperienceItem, ProjectItem, ResumeDocument
+
+    resume = ResumeDocument(
+        raw_text=(
+            "Ananya Rao\nSoftware Development Intern at Deccan Web Labs\n"
+            "Worked on internal dashboards.\nResponsible for creating REST APIs.\n"
+            "Campus Library Portal\nCreated the user interface."
+        ),
+        contact=ContactInfo(name="Ananya Rao"),
+        technical_skills=["Python", "SQL"],
+        experience=[
+            ExperienceItem(
+                title="Software Development Intern",
+                employer="Deccan Web Labs",
+                bullets=["Worked on internal dashboards.", "Responsible for creating REST APIs."],
+            )
+        ],
+        projects=[ProjectItem(name="Campus Library Portal", bullets=["Created the user interface."])],
+    )
+    result = await generate_cover_letter(resume, "Software Engineer", None)
+    letter = result["cover_letter"]
+    assert (
+        "As a Software Development Intern at Deccan Web Labs, I worked on internal dashboards, "
+        "and I worked on creating REST APIs."
+    ) in letter
+    assert "In my Campus Library Portal project, I created the user interface." in letter
+    assert "responsible for" not in letter.lower()
+    assert "including created" not in letter
+    assert "As Software Development Intern" not in letter
+
+
 def test_project_bullet_does_not_repeat_description() -> None:
     resume = SAMPLE_RESUME.model_copy(deep=True)
     resume.projects = [
