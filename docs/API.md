@@ -20,7 +20,11 @@ All routes are unauthenticated. Abuse protection is IP rate limiting and size li
 | POST | `/api/interview` | Interview prep |
 | POST | `/api/linkedin` | LinkedIn optimizer |
 | POST | `/api/chat` | Resume quality assistant |
+| GET | `/api/templates/{id}/preview.png` | Synthetic template preview image |
+| GET | `/api/templates/{id}/sample.pdf` | Synthetic sample resume PDF |
+| POST | `/api/preview` | Validate and preview a formatted resume PDF |
 | POST | `/api/export` | Download PDF, DOCX, Markdown, or TXT |
+| POST | `/api/export-cover-letter` | Download a formatted cover letter |
 
 OpenAPI UI: `/api/docs`.
 

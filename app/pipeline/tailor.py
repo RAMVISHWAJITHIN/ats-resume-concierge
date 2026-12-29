@@ -56,6 +56,46 @@ def _fix_punct(text: str) -> str:
     return re.sub(r"\s+([.,;:!?])", r"\1", text)
 
 
+def _unique_project_bullets(description: str, bullets: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    desc = description.strip().lower().rstrip(".")
+    for raw in bullets:
+        bullet = raw.strip()
+        if not bullet:
+            continue
+        lowered = bullet.lower().rstrip(".")
+        if desc and lowered == desc:
+            continue
+        if desc and bullet.lower().startswith(description.strip().lower()) and lowered != desc:
+            bullet = bullet[len(description.strip()) :].strip(" :-")
+        if not bullet:
+            continue
+        if any(bullet.lower().rstrip(".") == existing.lower().rstrip(".") for existing in cleaned):
+            continue
+        cleaned.append(bullet)
+    return cleaned
+
+
+def _rewrite_responsible_for(bullet: str) -> str:
+    updated = bullet.strip()
+    responsible = re.match(
+        r"^responsible for\s+(creating|building|developing|maintaining|managing|writing|designing|implementing|supporting|leading)\s+(.*)$",
+        updated,
+        re.I,
+    )
+    if responsible:
+        verb = GERUND_TO_PAST[responsible.group(1).lower()]
+        updated = f"{verb} {responsible.group(2)}"
+    elif re.search(r"\bresponsible for\s+", updated, re.I):
+        rest = re.sub(r"\bresponsible for\s+", "", updated, flags=re.I).strip()
+        updated = rest[0].upper() + rest[1:] if rest else updated
+    if updated and updated[0].islower():
+        updated = updated[0].upper() + updated[1:]
+    if updated and updated[-1] not in ".!?":
+        updated += "."
+    return _fix_punct(updated)
+
+
 def _strengthen_bullet(bullet: str) -> str:
     updated = _fix_punct(strip_placeholders(bullet.strip()))
     responsible = re.match(
@@ -84,8 +124,8 @@ def _strengthen_bullet(bullet: str) -> str:
                 if replacement and pattern.search(updated):
                     updated = pattern.sub(replacement, updated)
                     break
-            if re.match(r"^responsible for\s+", updated, re.I):
-                rest = re.sub(r"^responsible for\s+", "", updated, flags=re.I)
+            if re.search(r"\bresponsible for\s+", updated, re.I):
+                rest = re.sub(r"\bresponsible for\s+", "", updated, flags=re.I).strip()
                 updated = rest[0].upper() + rest[1:] if rest else updated
     if updated and updated[0].islower():
         updated = updated[0].upper() + updated[1:]
@@ -117,6 +157,7 @@ def _grammar_check_about(text: str) -> str:
         cleaned,
         flags=re.I,
     )
+    cleaned = re.sub(r"\bduring\s+([A-Z][^.]{0,60}?(?:Intern|Engineer|Developer|Manager|Analyst))\b", r"as a \1", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     if cleaned and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
@@ -262,9 +303,11 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
                 )
                 placeholders.append("Optional: add a real metric only if you know it.")
         job.bullets = new_bullets
-
     for project in tailored.projects:
-        project.bullets = [_strengthen_bullet(bullet) for bullet in project.bullets]
+        project.bullets = _unique_project_bullets(
+            project.description,
+            [_strengthen_bullet(bullet) for bullet in project.bullets],
+        )
 
     if tailored.summary:
         tailored.summary = _clean_summary(tailored.summary)
@@ -324,7 +367,9 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
                 bullets = [bullets]
             if isinstance(bullets, list):
                 tailored.experience[index].bullets = [
-                    _fix_punct(strip_placeholders(str(b))) for b in bullets if str(b).strip()
+                    _rewrite_responsible_for(_fix_punct(strip_placeholders(str(b))))
+                    for b in bullets
+                    if str(b).strip()
                 ]
     project_items = payload.get("projects")
     if isinstance(project_items, list) and project_items and all(isinstance(item, str) for item in project_items):
@@ -337,12 +382,16 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
             if isinstance(bullets, str):
                 bullets = [bullets]
             if isinstance(bullets, list):
-                description = tailored.projects[index].description.strip().lower()
-                tailored.projects[index].bullets = [
-                    _fix_punct(strip_placeholders(str(b)))
-                    for b in bullets
-                    if str(b).strip() and str(b).strip().lower() != description
-                ]
+                tailored.projects[index].bullets = _unique_project_bullets(
+                    tailored.projects[index].description,
+                    [
+                        _rewrite_responsible_for(_fix_punct(strip_placeholders(str(b))))
+                        for b in bullets
+                        if str(b).strip()
+                    ],
+                )
+    if isinstance(payload.get("summary"), str) and tailored.summary:
+        tailored.summary = _clean_summary(tailored.summary)
     tailored = _strip_doc_placeholders(tailored)
     markdown = resume_to_markdown(tailored)
     issues = validate_claims(resume, markdown)

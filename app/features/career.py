@@ -103,43 +103,106 @@ def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
     }
 
 
+def _split_education(items: list[str], jd, resume: ResumeDocument) -> tuple[list[str], list[dict[str, str]]]:
+    from app.scoring.ats import education_requirement_status
+
+    skills: list[str] = []
+    education: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        if _is_education_requirement(item, jd):
+            key = item.lower()
+            if key not in seen:
+                education.append({"requirement": item, "status": education_requirement_status(resume, item)})
+                seen.add(key)
+        else:
+            skills.append(item)
+    return skills, education
+
+
 def match_jobs(resume: ResumeDocument, job_descriptions: list[str]) -> dict[str, Any]:
     results = []
     markdown = resume_to_markdown(resume)
     for index, jd_text in enumerate(job_descriptions):
         jd = analyze_job_description(jd_text)
         score = score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
+        matched_skills, matched_edu = _split_education(score.matched_required, jd, resume)
+        missing_skills, missing_edu = _split_education(score.missing_required, jd, resume)
+        title = jd.title or f"Job {index + 1}"
+        title = re.sub(r"^(job\s*title|title|role)\s*:\s*", "", title, flags=re.I).strip()
         results.append(
             {
                 "index": index,
-                "title": jd.title,
+                "title": title,
                 "seniority": jd.seniority,
                 "score": score.model_dump(),
-                "missing_required": score.missing_required,
+                "match_percent": score.total,
+                "matched_required": matched_skills,
+                "missing_required": missing_skills,
+                "education_requirements": matched_edu + missing_edu,
             }
         )
     results.sort(key=lambda item: item["score"]["total"], reverse=True)
     return {"matches": results}
 
 
+def _is_education_requirement(text: str, jd) -> bool:
+    lowered = text.lower()
+    if any(req.text == text and req.kind == "education" for req in jd.requirements):
+        return True
+    return any(token in lowered for token in ["bachelor", "master", "degree", "b.tech", "b.e"])
+
+
+def _learning_note(skill: str, required: bool) -> str:
+    level = "required" if required else "preferred"
+    return (
+        f"{skill} is a {level} skill on this job description and is not evidenced on the resume. "
+        f"Study {skill} with a small project before adding it."
+    )
+
+
 def skills_gap(resume: ResumeDocument, jd_text: str) -> dict[str, Any]:
+    from app.scoring.ats import education_requirement_status, score_document
+
     jd = analyze_job_description(jd_text)
-    markdown = resume_to_markdown(resume)
-    score = score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)
-    missing = score.missing_required + score.missing_preferred
+    score = score_document(resume, jd_text, jd=jd)
+    missing_all = score.missing_required + score.missing_preferred
+    education_items = []
+    missing_skills = []
+    for item in missing_all + score.matched_required + score.matched_preferred:
+        if _is_education_requirement(item, jd):
+            status = education_requirement_status(resume, item)
+            education_items.append({"requirement": item, "status": status})
+        elif item in missing_all:
+            missing_skills.append(item)
+    # Keep unique education rows.
+    unique_edu = []
+    seen_edu = set()
+    for item in education_items:
+        key = item["requirement"].lower()
+        if key not in seen_edu:
+            unique_edu.append(item)
+            seen_edu.add(key)
+    matched_skills = [
+        item
+        for item in score.matched_required + score.matched_preferred
+        if not _is_education_requirement(item, jd)
+    ]
     priorities = []
-    for skill in missing:
+    for skill in missing_skills:
+        required = skill in score.missing_required
         priorities.append(
             {
                 "skill": skill,
-                "priority": "high" if skill in score.missing_required else "medium",
-                "note": "This skill is not evidenced on the resume. Learn it before claiming it.",
+                "priority": "high" if required else "medium",
+                "note": _learning_note(skill, required),
             }
         )
     return {
-        "matched_required": score.matched_required,
-        "missing": missing,
+        "matched_required": matched_skills,
+        "missing": missing_skills,
         "learning_priorities": priorities,
+        "education_requirements": unique_edu,
         "disclaimer": "Missing skills are not added to the resume. This list is for learning, not keyword stuffing.",
     }
 
@@ -249,36 +312,93 @@ async def generate_cover_letter(
 ) -> dict[str, Any]:
     jd = analyze_job_description(jd_text)
     name = resume.contact.name or "Candidate"
-    role = jd.title or "the role"
+    role = re.sub(r"^(job\s*title|title|role)\s*:\s*", "", jd.title or "the role", flags=re.I).strip() or "the role"
     evidenced = ", ".join(resume.technical_skills[:6]) or "the experience listed on my resume"
-    fallback = (
-        f"Dear Hiring Manager,\n\n"
-        f"I am applying for {role}. My background includes {evidenced}. "
-        f"The attached resume lists the employers, projects, and education I can discuss in detail.\n\n"
-        f"Thank you for your consideration.\n{name}\n"
-    )
+    employer = resume.experience[0].employer if resume.experience else ""
+    fallback_paragraphs = [
+        f"I am applying for {role}. My background includes {evidenced}.",
+        (
+            f"At {employer}, I did the work listed on my resume and can discuss those responsibilities in detail."
+            if employer
+            else "The attached resume lists the employers, projects, and education I can discuss in detail."
+        ),
+        "Thank you for your consideration.",
+    ]
+    fallback = "Dear Hiring Manager,\n\n" + "\n\n".join(fallback_paragraphs) + f"\n{name}\n"
     if provider is None:
-        return {"cover_letter": fallback, "llm_used": False, "validation_issues": []}
+        return {
+            "cover_letter": fallback,
+            "paragraphs": fallback_paragraphs,
+            "llm_used": False,
+            "validation_issues": [],
+        }
     payload = await provider.generate_json(
         system=COVER_LETTER_SYSTEM,
         user="\n\n".join(
             [
                 wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
                 wrap_untrusted("job_description", jd_text),
-                "Return JSON: {cover_letter}.",
+                "Return JSON: {paragraphs, cover_letter}. paragraphs must be 3 to 5 short body paragraphs only. "
+                "Do not include a greeting, date, recipient block, or sign-off in paragraphs.",
             ]
         ),
         schema_name="cover_letter",
     )
-    letter = str(payload.get("cover_letter") or fallback)
+    raw_paragraphs = payload.get("paragraphs")
+    paragraphs = [str(item).strip() for item in raw_paragraphs if str(item).strip()] if isinstance(raw_paragraphs, list) else []
+    letter = "\n\n".join(paragraphs) or str(payload.get("cover_letter") or fallback)
     issues = validate_claims(resume, letter)
     if any(issue.severity == "block" for issue in issues):
         letter = fallback
+        paragraphs = fallback_paragraphs
     return {
         "cover_letter": letter,
+        "paragraphs": paragraphs,
         "llm_used": True,
         "validation_issues": [issue.model_dump() for issue in issues],
     }
+
+
+def _ground_interview_questions(payload: dict[str, Any], resume: ResumeDocument) -> dict[str, Any]:
+    source = " ".join(
+        [
+            resume.raw_text,
+            resume.summary,
+            " ".join(resume.technical_skills),
+            " ".join(bullet for job in resume.experience for bullet in job.bullets),
+            " ".join(project.name + " " + project.description + " " + " ".join(project.bullets) for project in resume.projects),
+        ]
+    ).lower()
+    academic_ok = "academic" in source
+    grounded: dict[str, Any] = {}
+    for key, value in payload.items():
+        if not isinstance(value, list):
+            grounded[key] = value
+            continue
+        items = []
+        for item in value:
+            if isinstance(item, str):
+                text = item if academic_ok else re.sub(r"\bacademic\s+", "", item, flags=re.I)
+                items.append(text)
+                continue
+            if not isinstance(item, dict):
+                continue
+            question = str(item.get("question") or "")
+            if not academic_ok:
+                question = re.sub(r"\bacademic\s+", "", question, flags=re.I)
+            points = []
+            for point in item.get("answer_points") or []:
+                text = str(point)
+                tokens = [tok for tok in re.findall(r"[A-Za-z][A-Za-z0-9+.#-]{2,}", text) if tok.lower() not in {"the", "and", "your", "resume", "with", "from"}]
+                if tokens and not any(tok.lower() in source for tok in tokens[:4]):
+                    continue
+                points.append(text)
+            if not points:
+                skill = resume.technical_skills[0] if resume.technical_skills else "the experience listed on the resume"
+                points = [f"Use only evidence from the resume, such as {skill}."]
+            items.append({"question": question, "why": item.get("why") or "", "answer_points": points})
+        grounded[key] = items
+    return grounded
 
 
 async def interview_prep(
@@ -287,28 +407,80 @@ async def interview_prep(
     provider: LLMProvider | None,
 ) -> dict[str, Any]:
     jd = analyze_job_description(jd_text)
+    skills = resume.technical_skills[:4]
+    evidence = resume.experience[0].bullets[:2] if resume.experience else []
     questions = {
         "technical": [
-            f"Walk through a project where you used {skill}."
-            for skill in resume.technical_skills[:4]
+            {
+                "question": f"Walk through a project where you used {skill}.",
+                "why": f"The resume lists {skill}, so the interviewer can check how you applied it.",
+                "answer_points": [
+                    f"Name the project or role on your resume that used {skill}.",
+                    *(evidence[:1] or ["Describe the problem, your actions, and the outcome using only resume facts."]),
+                ],
+            }
+            for skill in skills
         ]
-        or ["Describe a technical problem you solved using tools listed on your resume."],
+        or [
+            {
+                "question": "Describe a technical problem you solved using tools listed on your resume.",
+                "why": "This checks whether listed tools were used in real work.",
+                "answer_points": ["Use a tool already named on the resume.", "Do not invent a metric."],
+            }
+        ],
         "behavioral": [
-            "Tell me about a time you handled a difficult stakeholder situation.",
-            "Describe a mistake you made and what you changed afterward.",
+            {
+                "question": "Tell me about a time you handled a difficult stakeholder situation.",
+                "why": "Behavioral questions check judgment using situations you can evidence.",
+                "answer_points": ["Use a real situation from your experience.", "Keep the outcome factual."],
+            },
+            {
+                "question": "Describe a mistake you made and what you changed afterward.",
+                "why": "This checks ownership and learning without requiring invented results.",
+                "answer_points": ["Choose a real example.", "Describe the change you made."],
+            },
         ],
         "project": [
-            f"What was your specific contribution to {project.name}?"
+            {
+                "question": f"What was your specific contribution to {project.name}?",
+                "why": f"The resume includes the project {project.name}.",
+                "answer_points": project.bullets[:2] or [project.description or "Describe only the work listed for this project."],
+            }
             for project in resume.projects[:3]
         ]
-        or ["Pick one resume project and explain the problem, your actions, and the outcome."],
+        or [
+            {
+                "question": "Pick one resume project and explain the problem, your actions, and the outcome.",
+                "why": "Project questions check ownership of work already listed.",
+                "answer_points": ["Stay within the project description on the resume."],
+            }
+        ],
         "role": [
-            f"Why are you a fit for {jd.title or 'this role'} based on your actual experience?",
-            "Which required skills do you already have, and which are you still learning?",
+            {
+                "question": f"Why are you a fit for {jd.title or 'this role'} based on your actual experience?",
+                "why": "This checks alignment between the job description and resume evidence.",
+                "answer_points": [
+                    resume.summary or "Use the summary and experience already on the resume.",
+                    *([f"Relevant listed skills: {', '.join(skills[:3])}."] if skills else []),
+                ],
+            },
+            {
+                "question": "Which required skills do you already have, and which are you still learning?",
+                "why": "This separates evidenced skills from gaps.",
+                "answer_points": ["Only claim skills that appear on the resume.", "Name gaps honestly."],
+            },
         ],
         "frameworks": [
-            "Use STAR: Situation, Task, Action, Result — only with results you can evidence.",
-            "If you lack a metric, describe scope and outcome qualitatively rather than inventing a number.",
+            {
+                "question": "Use STAR: Situation, Task, Action, Result — only with results you can evidence.",
+                "why": "A shared structure keeps answers specific.",
+                "answer_points": ["Situation and task from a real role.", "Result only if the resume already states it."],
+            },
+            {
+                "question": "If you lack a metric, describe scope and outcome qualitatively rather than inventing a number.",
+                "why": "This prevents unsupported claims.",
+                "answer_points": ["Describe scope from the resume.", "Do not invent percentages or revenue."],
+            },
         ],
     }
     if provider is None:
@@ -319,12 +491,12 @@ async def interview_prep(
             [
                 wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
                 wrap_untrusted("job_description", jd_text),
-                "Return JSON: {technical, behavioral, project, role, frameworks}.",
+                "Return JSON: {technical, behavioral, project, role, frameworks}. Each item may be a string or {question, why, answer_points}.",
             ]
         ),
         schema_name="interview",
     )
-    return {"questions": payload, "llm_used": True}
+    return {"questions": _ground_interview_questions(payload, resume), "llm_used": True}
 
 
 async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None) -> dict[str, Any]:
@@ -359,7 +531,11 @@ async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None
             "llm_used": True,
             "validation_issues": [i.model_dump() for i in issues],
         }
-    payload["about"] = _without_gender(_grammar_check_about(_clean_summary(str(payload.get("about") or about))))
+    about_text = _without_gender(_grammar_check_about(_clean_summary(str(payload.get("about") or about))))
+    for job in resume.experience:
+        if job.title:
+            about_text = re.sub(rf"\bduring\s+{re.escape(job.title)}\b", f"as a {job.title}", about_text, flags=re.I)
+    payload["about"] = about_text
     payload["headline"] = _without_gender(str(payload.get("headline") or headline))
     model_bullets = payload.get("experience_bullets") or source_bullets
     payload["experience_bullets"] = [_strengthen_bullet(str(item)) for item in model_bullets]

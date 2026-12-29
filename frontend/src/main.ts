@@ -1,11 +1,14 @@
 import "./styles.css";
 import {
+  downloadCover,
   downloadExport,
   getMeta,
   parseJd,
   parseResume,
+  pdfBlobUrl,
   pollJob,
   postJson,
+  previewResume,
   startOptimize,
 } from "./api";
 import { clearHistory, exportHistory, importHistory, listHistory, saveHistory } from "./idb";
@@ -34,27 +37,132 @@ const routes: { path: Route; label: string }[] = [
   { path: "/about", label: "About" },
 ];
 
+const savedTemplate = localStorage.getItem("templateId") || "professional_classic";
+const savedSession = (() => {
+  try {
+    return JSON.parse(sessionStorage.getItem("ats-session-resume") || "null");
+  } catch {
+    return null;
+  }
+})();
+
 const state = {
   meta: null as any,
-  resume: null as any,
-  resumeMarkdown: "",
-  resumeText: "",
-  jd: "",
-  templateId: "professional_classic",
+  metaError: "",
+  metaLoading: true,
+  resume: savedSession?.resume || null,
+  resumeMarkdown: savedSession?.markdown || "",
+  resumeText: String(savedSession?.resume?.raw_text || savedSession?.text || "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\*\*/g, "")
+    .trim(),
+  jd: savedSession?.jd || "",
+  templateId: savedTemplate,
   result: null as any,
+  preview: null as any,
+  previewUrl: "",
   error: "",
   busy: false,
   progress: 0,
   progressMessage: "",
+  toolBusy: false,
+  toolBusyLabel: "",
+  toolError: "",
+  toolResult: null as any,
+  toolKind: "",
+  resumeLocked: Boolean(savedSession?.resume || savedSession?.text),
+  resumeFile: null as File | null,
+  resumeFileName: savedSession?.resumeFileName || "",
+  jdFileName: savedSession?.jdFileName || "",
+  chatQuestion: "",
+  recipientName: "",
+  recipientTitle: "",
+  recipientCompany: "",
 };
+
+function persistResume(): void {
+  sessionStorage.setItem(
+    "ats-session-resume",
+    JSON.stringify({
+      resume: state.resume,
+      markdown: state.resumeMarkdown,
+      text: state.resumeText,
+      resumeFileName: state.resumeFileName,
+      jd: state.jd,
+      jdFileName: state.jdFileName,
+    }),
+  );
+}
+
+function persistTemplate(id: string): void {
+  if (!id) return;
+  state.templateId = id;
+  localStorage.setItem("templateId", id);
+}
+
+function adoptField(el: HTMLTextAreaElement | null, current: string): string {
+  if (!el) return current;
+  const value = el.value;
+  if (!value.trim() && current.trim() && el.dataset.hydrated !== "1") return current;
+  return value;
+}
+
+function markHydratedFields(): void {
+  document.querySelectorAll<HTMLTextAreaElement>("#resume-text, #jd-text, #tool-resume, #tool-jd, #tool-jds").forEach((el) => {
+    el.dataset.hydrated = el.value.trim() ? "1" : "0";
+  });
+}
+
+function fillTextarea(id: string, value: string): void {
+  const el = document.getElementById(id) as HTMLTextAreaElement | null;
+  if (el && value) {
+    el.value = value;
+    el.dataset.hydrated = "1";
+  }
+}
+
+function plainResumeText(parsed: any): string {
+  const raw = String(parsed?.resume?.raw_text || "").trim();
+  if (raw) return raw;
+  return String(parsed?.markdown || "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\*\*/g, "")
+    .trim();
+}
 
 function captureForm(): void {
   const resumeText = document.getElementById("resume-text") as HTMLTextAreaElement | null;
+  const toolResume = document.getElementById("tool-resume") as HTMLTextAreaElement | null;
   const jdText = document.getElementById("jd-text") as HTMLTextAreaElement | null;
+  const toolJd = document.getElementById("tool-jd") as HTMLTextAreaElement | null;
+  const toolJds = document.getElementById("tool-jds") as HTMLTextAreaElement | null;
+  const toolFile = document.getElementById("tool-resume-file") as HTMLInputElement | null;
+  const resumeFile = document.getElementById("resume-file") as HTMLInputElement | null;
+  const jdFile = document.getElementById("jd-file") as HTMLInputElement | null;
+  const chatQuestion = document.getElementById("chat-question") as HTMLTextAreaElement | null;
+  const recipientName = document.getElementById("recipient-name") as HTMLInputElement | null;
+  const recipientTitle = document.getElementById("recipient-title") as HTMLInputElement | null;
+  const recipientCompany = document.getElementById("recipient-company") as HTMLInputElement | null;
   const template = document.getElementById("template") as HTMLSelectElement | null;
-  if (resumeText) state.resumeText = resumeText.value;
-  if (jdText) state.jd = jdText.value;
-  if (template) state.templateId = template.value;
+  state.resumeText = adoptField(resumeText, state.resumeText);
+  state.resumeText = adoptField(toolResume, state.resumeText);
+  state.jd = adoptField(jdText, state.jd);
+  state.jd = adoptField(toolJd, state.jd);
+  state.jd = adoptField(toolJds, state.jd);
+  if (toolFile?.files?.[0]) {
+    state.resumeFile = toolFile.files[0];
+    state.resumeFileName = toolFile.files[0].name;
+  }
+  if (resumeFile?.files?.[0]) {
+    state.resumeFile = resumeFile.files[0];
+    state.resumeFileName = resumeFile.files[0].name;
+  }
+  if (jdFile?.files?.[0]) state.jdFileName = jdFile.files[0].name;
+  if (chatQuestion) state.chatQuestion = chatQuestion.value;
+  if (recipientName) state.recipientName = recipientName.value;
+  if (recipientTitle) state.recipientTitle = recipientTitle.value;
+  if (recipientCompany) state.recipientCompany = recipientCompany.value;
+  if (template?.value) persistTemplate(template.value);
 }
 
 function theme(): string {
@@ -73,6 +181,8 @@ function currentRoute(): Route | "/not-found" {
 }
 
 function navigate(path: string): void {
+  captureForm();
+  persistResume();
   history.pushState({}, "", path);
   render();
 }
@@ -169,13 +279,19 @@ function optimizePage(): string {
       <div class="workspace">
         <div class="panel" style="padding:16px">
           <label for="resume-file">Upload resume</label>
-          <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" />
+          <div class="file-picker">
+            <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" />
+            <span>${escapeHtml(state.resumeFileName || "No file chosen")}</span>
+          </div>
           <label for="resume-text" style="margin-top:12px">Or paste resume text</label>
           <textarea id="resume-text" placeholder="Paste your resume">${escapeHtml(state.resumeText)}</textarea>
         </div>
         <div class="panel" style="padding:16px">
           <label for="jd-file">Upload job description</label>
-          <input id="jd-file" type="file" accept=".pdf,.docx,.txt,.md" />
+          <div class="file-picker">
+            <input id="jd-file" type="file" accept=".pdf,.docx,.txt,.md" />
+            <span>${escapeHtml(state.jdFileName || "No file chosen")}</span>
+          </div>
           <label for="jd-text" style="margin-top:12px">Or paste job description</label>
           <textarea id="jd-text" placeholder="Paste the job description">${escapeHtml(state.jd)}</textarea>
           <label for="template" style="margin-top:12px">Template</label>
@@ -187,7 +303,8 @@ function optimizePage(): string {
       <p style="margin-top:16px">
         <button class="btn" id="tailor-btn" ${state.busy ? "disabled" : ""}>Tailor My Resume</button>
       </p>
-      ${state.busy ? `<p>${escapeHtml(state.progressMessage)}</p><div class="progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${state.progress}"><span style="width:${state.progress}%"></span></div>` : ""}
+      <div id="optimize-loading">${state.busy ? loadingState(state.progressMessage || "Optimizing your resume…") : ""}</div>
+      ${state.busy ? `<div class="progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${state.progress}"><span style="width:${state.progress}%"></span></div>` : ""}
       ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ""}
       ${state.result ? renderResult() : ""}
       <section class="card" style="margin-top:24px">
@@ -203,6 +320,17 @@ function optimizePage(): string {
       </section>
     </section>
   `;
+}
+
+function renderMarkdown(markdown: string): string {
+  return escapeHtml(markdown || "")
+    .replace(/^### (.*)$/gm, "<h4>$1</h4>")
+    .replace(/^## (.*)$/gm, "<h3>$1</h3>")
+    .replace(/^# (.*)$/gm, "<h2>$1</h2>")
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/^- (.*)$/gm, "<li>$1</li>")
+    .replace(/(<li>.*<\/li>)/gs, "<ul>$1</ul>")
+    .replace(/\n/g, "<br/>");
 }
 
 function renderResult(): string {
@@ -251,9 +379,14 @@ function renderResult(): string {
       <p><strong>Missing preferred:</strong> ${escapeHtml((optimized.missing_preferred || []).join(", ") || "None")}</p>
       <p><strong>Vague language:</strong> ${escapeHtml((optimized.vague_language || []).join(", ") || "None")}</p>
     </section>
+    <section class="card" style="margin-top:16px">
+      <h2>Formatted preview</h2>
+      ${previewStatus()}
+      ${state.previewUrl ? `<iframe class="pdf-preview" title="Resume preview" src="${state.previewUrl}"></iframe>` : `<div class="preview" id="optimized-preview">${escapeHtml(result.optimized.markdown)}</div>`}
+    </section>
     <section class="grid-2" style="margin-top:16px">
-      <article class="card"><h2>Original</h2><div class="preview">${escapeHtml(result.original.markdown)}</div></article>
-      <article class="card"><h2>Optimized</h2><div class="preview" id="optimized-preview">${escapeHtml(result.optimized.markdown)}</div></article>
+      <article class="card"><h2>Original</h2><div class="preview rendered">${renderMarkdown(result.original.markdown)}</div></article>
+      <article class="card"><h2>Optimized</h2><div class="preview rendered">${renderMarkdown(result.optimized.markdown)}</div></article>
     </section>
     <section class="card" style="margin-top:16px">
       <h2>Review changes</h2>
@@ -269,8 +402,258 @@ function renderResult(): string {
   `;
 }
 
+function previewStatus(): string {
+  const preview = state.preview;
+  if (!preview) return `<p class="muted">Preparing a validated preview…</p>`;
+  const passed = Boolean(preview.validation?.passed);
+  const pages = preview.page_count || preview.validation?.page_count || 0;
+  const issues = (preview.validation?.issues || []).join(" ");
+  return `<p class="${passed ? "ok" : "error"}" role="status">${pages} page${pages === 1 ? "" : "s"} · ${
+    passed ? "Validation passed" : "Validation found issues"
+  }${issues ? ` — ${escapeHtml(issues)}` : ""}${passed ? "" : ". Formatting is not claimed to be perfect."}</p>`;
+}
+
+function resumeInputs(includeFile = true): string {
+  const reuse = state.resumeLocked && (state.resume || state.resumeText)
+    ? `<p class="muted" id="resume-reuse">Using your uploaded resume. <button class="btn-secondary" id="change-resume" type="button">change</button></p>`
+    : "";
+  return `
+    ${reuse}
+    ${includeFile ? `<label for="tool-resume-file">Upload resume</label><div class="file-picker"><input id="tool-resume-file" type="file" accept=".pdf,.docx,.txt,.md" /><span>${escapeHtml(state.resumeFileName || "No file chosen")}</span></div>` : ""}
+    <label for="tool-resume" style="margin-top:12px">Or paste resume text</label>
+    <textarea id="tool-resume" placeholder="Paste your resume">${escapeHtml(state.resumeText)}</textarea>
+  `;
+}
+
+function loadingState(message: string): string {
+  return `<div class="loading-state" role="status" aria-live="polite">
+    <p class="loader"><span class="spinner" aria-hidden="true"></span>${escapeHtml(message)}</p>
+    <div class="skeleton" aria-hidden="true">
+      <span></span><span></span><span></span>
+    </div>
+  </div>`;
+}
+
+function setActionButtonsDisabled(disabled: boolean): void {
+  document.querySelectorAll<HTMLButtonElement>("#tailor-btn, #run-analyze, #run-summary, #run-bullets, #run-linkedin, #run-chat, #run-match, #run-gap, #run-cover, #run-interview").forEach((button) => {
+    button.disabled = disabled;
+  });
+}
+
+function showToolLoading(message: string): void {
+  setActionButtonsDisabled(true);
+  const error = document.getElementById("tool-error");
+  if (error) error.textContent = "";
+  const output = document.getElementById("tool-output");
+  if (output) output.innerHTML = "";
+  let host = document.getElementById("tool-loading");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "tool-loading";
+    output?.before(host);
+  }
+  host.innerHTML = loadingState(message);
+}
+
+function showOptimizeLoading(message: string): void {
+  setActionButtonsDisabled(true);
+  let host = document.getElementById("optimize-loading");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "optimize-loading";
+    document.getElementById("tailor-btn")?.parentElement?.after(host);
+  }
+  host.innerHTML = loadingState(message);
+}
+
+function toolChrome(): string {
+  return `
+    <div id="tool-loading">${state.toolBusy ? loadingState(state.toolBusyLabel || "Working…") : ""}</div>
+    ${state.toolError ? `<p class="error" id="tool-error" role="alert">${escapeHtml(state.toolError)} <button class="btn-secondary" id="tool-retry" type="button">Retry</button></p>` : `<p class="error" id="tool-error" role="alert"></p>`}
+    <div id="tool-output">${state.toolResult && !state.toolBusy ? renderToolResult() : ""}</div>
+  `;
+}
+
 function simpleToolPage(title: string, body: string): string {
-  return `<section class="page"><h1>${title}</h1>${body}<p class="error" id="tool-error" role="alert"></p><div id="tool-output"></div></section>`;
+  return `<section class="page"><h1>${title}</h1>${body}${toolChrome()}</section>`;
+}
+
+function templatesPage(): string {
+  if (state.metaLoading) {
+    return `<section class="page"><h1>Templates</h1><p class="loader" role="status"><span class="spinner" aria-hidden="true"></span>Loading templates…</p></section>`;
+  }
+  const templates = state.meta?.templates || [];
+  if (state.metaError || !templates.length) {
+    return `<section class="page"><h1>Templates</h1><p class="error" role="alert">${escapeHtml(state.metaError || "Templates could not be loaded.")}</p><p><button class="btn" id="retry-meta" type="button">Retry</button></p></section>`;
+  }
+  return `<section class="page"><h1>Templates</h1><p class="muted">Preview a layout, then use it for optimization and export.</p><div class="grid-3">${templates
+    .map((item: any) => {
+      const selected = item.id === state.templateId;
+      return `<article class="card template-card ${selected ? "selected" : ""}" data-template-card="${escapeHtml(item.id)}">
+        <img class="template-thumb" src="/api/templates/${encodeURIComponent(item.id)}/preview.png" alt="${escapeHtml(item.name)} preview" />
+        <h3>${escapeHtml(item.name)}</h3>
+        <p>${escapeHtml(item.description)}</p>
+        <p>
+          <button class="btn" data-use-template="${escapeHtml(item.id)}" type="button">Use this template</button>
+          <a class="btn-secondary" href="/api/templates/${encodeURIComponent(item.id)}/sample.pdf">Download sample PDF</a>
+        </p>
+      </article>`;
+    })
+    .join("")}</div></section>`;
+}
+
+function parseMaybeJson(value: unknown): any {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
+function normalizeQuestions(payload: any): { category: string; items: { question: string; why: string; answer_points: string[] }[] }[] {
+  const root = parseMaybeJson(payload?.questions ?? payload);
+  const groups: { category: string; items: { question: string; why: string; answer_points: string[] }[] }[] = [];
+  const take = (category: string, value: any) => {
+    const list = Array.isArray(value) ? value : value ? [value] : [];
+    const items = list
+      .map((item: any) => {
+        if (typeof item === "string") {
+          return { question: item, why: `This ${category} question checks evidence already on the resume.`, answer_points: ["Answer with facts from the uploaded resume."] };
+        }
+        if (item && typeof item === "object") {
+          return {
+            question: String(item.question || item.text || item.prompt || ""),
+            why: String(item.why || item.reason || `This ${category} question checks resume evidence.`),
+            answer_points: Array.isArray(item.answer_points) ? item.answer_points.map(String) : item.answer_points ? [String(item.answer_points)] : ["Use only details from the resume."],
+          };
+        }
+        return null;
+      })
+      .filter((item: { question: string; why: string; answer_points: string[] } | null): item is { question: string; why: string; answer_points: string[] } => Boolean(item && item.question));
+    if (items.length) groups.push({ category, items });
+  };
+  if (Array.isArray(root)) take("questions", root);
+  else if (root && typeof root === "object") {
+    Object.entries(root).forEach(([key, value]) => {
+      if (["llm_used", "llm_notice", "validation_issues"].includes(key)) return;
+      take(key.replaceAll("_", " "), value);
+    });
+  }
+  return groups;
+}
+
+function chips(items: string[], kind: "matched" | "missing"): string {
+  if (!items.length) return `<p class="muted">None</p>`;
+  return `<div class="chips">${items.map((item) => `<span class="chip ${kind}">${escapeHtml(item)}</span>`).join("")}</div>`;
+}
+
+function meter(percent: number): string {
+  const value = Math.max(0, Math.min(100, Number(percent) || 0));
+  return `<div class="meter" aria-label="Match ${value}%"><span style="width:${value}%"></span></div><p>${value}% match</p>`;
+}
+
+function renderMatchCard(item: any): string {
+  const matched = item.matched_required || item.score?.matched_required || [];
+  const missing = item.missing_required || item.score?.missing_required || [];
+  const title = String(item.title || `Job ${(item.index || 0) + 1}`).replace(/^(job\s*title|title|role)\s*:\s*/i, "");
+  const education = (item.education_requirements || [])
+    .map((row: any) => `<li>Education requirement: ${escapeHtml(row.status)} — ${escapeHtml(row.requirement)}</li>`)
+    .join("");
+  return `<article class="card match-card"><h3>${escapeHtml(title)}</h3>
+    ${meter(item.match_percent ?? item.score?.total ?? 0)}
+    <p><strong>Matched</strong></p>${chips(matched, "matched")}
+    <p><strong>Missing</strong></p>${chips(missing, "missing")}
+    ${education ? `<h4>Education</h4><ul>${education}</ul>` : ""}</article>`;
+}
+
+function renderGapResult(data: any): string {
+  const education = (data.education_requirements || [])
+    .map((item: any) => `<li>Education requirement: ${escapeHtml(item.status)} — ${escapeHtml(item.requirement)}</li>`)
+    .join("");
+  const priorities = (data.learning_priorities || [])
+    .map(
+      (item: any) => `<li><span class="badge ${escapeHtml(item.priority || "medium")}">${escapeHtml(item.priority || "medium")}</span> ${escapeHtml(item.skill)} — ${escapeHtml(item.note || "")}</li>`,
+    )
+    .join("");
+  return `<article class="card"><h2>Skills gap</h2>
+    <p><strong>Matched</strong></p>${chips(data.matched_required || [], "matched")}
+    <p><strong>Missing</strong></p>${chips(data.missing || [], "missing")}
+    ${education ? `<h3>Education</h3><ul>${education}</ul>` : ""}
+    <h3>Learning priorities</h3>
+    <ul class="priority-list">${priorities || "<li>No skill gaps found.</li>"}</ul>
+    <p class="note">${escapeHtml(data.disclaimer || "")}</p></article>`;
+}
+
+function renderToolResult(): string {
+  const data = state.toolResult;
+  const notice = data?.llm_notice ? `<p class="muted" role="status">${escapeHtml(String(data.llm_notice))}</p>` : "";
+  if (state.toolKind === "interview") {
+    const groups = normalizeQuestions(data);
+    const copy = groups
+      .map((group) => `${group.category}\n${group.items.map((item) => `- ${item.question}`).join("\n")}`)
+      .join("\n\n");
+    return `${notice}<p><button class="btn-secondary" id="copy-questions" type="button">Copy all</button></p>
+      <div class="question-groups">${groups
+        .map(
+          (group) => `<section class="card"><h2>${escapeHtml(group.category.replace(/\b\w/g, (letter) => letter.toUpperCase()))}</h2>${group.items
+            .map(
+              (item) => `<details class="question-card" open><summary>${escapeHtml(item.question)}</summary>
+              <p><strong>Why this is asked:</strong> ${escapeHtml(item.why)}</p>
+              <p><strong>Suggested answer points</strong></p><ul>${item.answer_points.map((point) => `<li>${escapeHtml(point)}</li>`).join("")}</ul>
+            </details>`,
+            )
+            .join("")}</section>`,
+        )
+        .join("")}</div>
+      <textarea id="copy-source" class="hidden">${escapeHtml(copy)}</textarea>`;
+  }
+  if (state.toolKind === "cover") {
+    return `${notice}<article class="card"><h2>Cover letter</h2><div class="preview">${escapeHtml(data.cover_letter || "")}</div>
+      <p><button class="btn" id="download-cover-pdf" type="button">Download PDF</button>
+      <button class="btn-secondary" id="download-cover-docx" type="button">Download DOCX</button></p></article>`;
+  }
+  if (state.toolKind === "analyze") {
+    return `${notice}<article class="card"><h2>Resume analysis</h2>
+      <p>Structure score: ${escapeHtml(String(data.structure_score ?? ""))}</p>
+      <p>Missing sections: ${escapeHtml((data.missing_sections || []).join(", ") || "None")}</p>
+      <p>Vague language: ${escapeHtml((data.vague_language || []).join(", ") || "None")}</p>
+      <ul>${(data.recommendations || []).map((item: string) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></article>`;
+  }
+  if (state.toolKind === "summary") {
+    return `${notice}<article class="card"><h2>Summary</h2><p>${escapeHtml(data.summary || "")}</p></article>`;
+  }
+  if (state.toolKind === "bullets") {
+    const changes = data.changes || [];
+    const cards = changes.length
+      ? changes
+          .map(
+            (change: any) => `<article class="card"><p><strong>Before:</strong> ${escapeHtml(change.original || "")}</p>
+            <p><strong>After:</strong> ${escapeHtml(change.revised || "")}</p>
+            <p class="muted">${escapeHtml(change.rationale || "")}</p></article>`,
+          )
+          .join("")
+      : `<article class="card"><p>No bullet changes were needed.</p></article>`;
+    return `${notice}<h2>Enhanced bullets</h2><div class="question-groups">${cards}</div>`;
+  }
+  if (state.toolKind === "linkedin") {
+    return `${notice}<article class="card"><h2>LinkedIn</h2><p><strong>Headline:</strong> ${escapeHtml(data.headline || "")}</p><p>${escapeHtml(data.about || "")}</p>
+      <ul>${(data.experience_bullets || []).map((item: string) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></article>`;
+  }
+  if (state.toolKind === "chat") {
+    if (state.toolError || !data?.answer) return notice;
+    return `${notice}<article class="card"><h2>Answer</h2><p>${escapeHtml(data.answer)}</p></article>`;
+  }
+  if (state.toolKind === "match") {
+    return `${notice}<div class="match-list">${(data.matches || [])
+      .map((item: any) => renderMatchCard(item))
+      .join("")}</div>`;
+  }
+  if (state.toolKind === "gap") {
+    return `${notice}${renderGapResult(data)}`;
+  }
+  return `${notice}<article class="card"><p>The result is ready.</p></article>`;
 }
 
 function pageContent(): string {
@@ -283,40 +666,45 @@ function pageContent(): string {
       return simpleToolPage(
         "Resume analyzer",
         `<p class="muted">Check structure, vague language, and missing sections without a job description.</p>
-         <textarea id="tool-resume" placeholder="Paste your resume"></textarea>
-         <p><button class="btn" id="run-analyze">Analyze resume</button>
-         <button class="btn-secondary" id="run-summary">Generate summary</button>
-         <button class="btn-secondary" id="run-bullets">Enhance bullets</button>
-         <button class="btn-secondary" id="run-linkedin">LinkedIn optimizer</button></p>
-         <textarea id="chat-question" placeholder="Ask the resume quality assistant"></textarea>
-         <p><button class="btn-secondary" id="run-chat">Ask</button></p>`,
+         ${resumeInputs()}
+         <p><button class="btn" id="run-analyze" ${state.toolBusy ? "disabled" : ""}>Analyze resume</button>
+         <button class="btn-secondary" id="run-summary" ${state.toolBusy ? "disabled" : ""}>Generate summary</button>
+         <button class="btn-secondary" id="run-bullets" ${state.toolBusy ? "disabled" : ""}>Enhance bullets</button>
+         <button class="btn-secondary" id="run-linkedin" ${state.toolBusy ? "disabled" : ""}>LinkedIn optimizer</button></p>
+         <textarea id="chat-question" placeholder="Ask the resume quality assistant">${escapeHtml(state.chatQuestion)}</textarea>
+         <p><button class="btn-secondary" id="run-chat" ${state.toolBusy ? "disabled" : ""}>Ask</button></p>`,
       );
     case "/match":
       return simpleToolPage(
         "Job match analyzer",
-        `<textarea id="tool-resume" placeholder="Paste your resume"></textarea>
-         <textarea id="tool-jds" placeholder="Paste one or more job descriptions, separated by a line with ---"></textarea>
-         <p><button class="btn" id="run-match">Compare jobs</button>
-         <button class="btn-secondary" id="run-gap">Skills gap</button></p>`,
+        `${resumeInputs()}
+         <textarea id="tool-jds" placeholder="Paste one or more job descriptions, separated by a line with ---">${escapeHtml(state.jd)}</textarea>
+         <p><button class="btn" id="run-match" ${state.toolBusy ? "disabled" : ""}>Compare jobs</button>
+         <button class="btn-secondary" id="run-gap" ${state.toolBusy ? "disabled" : ""}>Skills gap</button></p>`,
       );
     case "/cover-letter":
       return simpleToolPage(
         "Cover letter generator",
-        `<textarea id="tool-resume" placeholder="Paste your resume"></textarea>
-         <textarea id="tool-jd" placeholder="Paste the job description"></textarea>
-         <p><button class="btn" id="run-cover">Generate cover letter</button></p>`,
+        `${resumeInputs()}
+         <textarea id="tool-jd" placeholder="Paste the job description">${escapeHtml(state.jd)}</textarea>
+         <label for="recipient-name" style="margin-top:12px">Recipient name (optional)</label>
+         <input id="recipient-name" type="text" value="${escapeHtml(state.recipientName)}" />
+         <label for="recipient-title" style="margin-top:12px">Recipient title (optional)</label>
+         <input id="recipient-title" type="text" value="${escapeHtml(state.recipientTitle)}" />
+         <label for="recipient-company" style="margin-top:12px">Company (optional)</label>
+         <input id="recipient-company" type="text" value="${escapeHtml(state.recipientCompany)}" />
+         <p><button class="btn" id="run-cover" ${state.toolBusy ? "disabled" : ""}>Generate cover letter</button></p>`,
       );
     case "/interview":
       return simpleToolPage(
         "Interview prep",
-        `<textarea id="tool-resume" placeholder="Paste your resume"></textarea>
-         <textarea id="tool-jd" placeholder="Paste the job description"></textarea>
-         <p><button class="btn" id="run-interview">Prepare questions</button></p>`,
+        `${resumeInputs()}
+         <label for="tool-jd" style="margin-top:12px">Job description</label>
+         <textarea id="tool-jd" placeholder="Paste the job description">${escapeHtml(state.jd)}</textarea>
+         <p><button class="btn" id="run-interview" ${state.toolBusy ? "disabled" : ""}>Prepare questions</button></p>`,
       );
     case "/templates":
-      return `<section class="page"><h1>Templates</h1><p class="muted">All templates are single-column and ATS-friendly.</p><div class="grid-3">${(state.meta?.templates || [])
-        .map((item: any) => `<article class="card"><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description)}</p></article>`)
-        .join("")}</div></section>`;
+      return templatesPage();
     case "/about":
       return `<section class="page"><h1>About</h1><p>Making professional, AI-powered resume assistance accessible to everyone.</p><p>ATS Resume Concierge is free, open source, and usable without an account.</p></section>`;
     case "/docs":
@@ -351,16 +739,22 @@ async function runOptimize(): Promise<void> {
   state.error = "";
   state.busy = true;
   state.progress = 5;
-  state.progressMessage = "Reading your documents";
-  render();
+  state.progressMessage = "Optimizing your resume…";
+  showOptimizeLoading(state.progressMessage);
   try {
     if (!resumeFile && !resumeText.trim()) throw new Error("Upload or paste a resume.");
     if (!jdFile && !jdText.trim()) throw new Error("Upload or paste a job description.");
     const parsed = await parseResume(resumeFile, resumeText);
     state.resume = parsed.resume;
     state.resumeMarkdown = parsed.markdown;
+    state.resumeText = plainResumeText(parsed) || resumeText;
+    fillTextarea("resume-text", state.resumeText);
+    state.resumeLocked = true;
+    persistResume();
     const jd = await parseJd(jdFile, jdText);
     state.jd = jd.text;
+    fillTextarea("jd-text", state.jd);
+    persistResume();
     const started = await startOptimize(state.resume, state.jd, templateId);
     let delay = 1000;
     for (;;) {
@@ -370,7 +764,7 @@ async function runOptimize(): Promise<void> {
       } catch (error) {
         if (error instanceof Error && (error as Error & { transient?: boolean }).transient) {
           state.progressMessage = "Still working. Checking again shortly.";
-          render();
+          showOptimizeLoading(state.progressMessage);
           await new Promise((resolve) => setTimeout(resolve, delay));
           delay = Math.min(3000, delay + 500);
           continue;
@@ -378,10 +772,19 @@ async function runOptimize(): Promise<void> {
         throw error;
       }
       state.progress = job.percent;
-      state.progressMessage = job.message;
-      render();
+      state.progressMessage = job.message || "Optimizing your resume…";
+      showOptimizeLoading(state.progressMessage);
+      const bar = document.querySelector(".progress > span") as HTMLElement | null;
+      if (bar) bar.style.width = `${state.progress}%`;
       if (job.status === "completed") {
         state.result = job.result;
+        try {
+          state.preview = await previewResume(job.result.optimized.resume, templateId);
+          if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+          state.previewUrl = pdfBlobUrl(state.preview.pdf_base64);
+        } catch {
+          state.preview = { page_count: 0, validation: { passed: false, issues: ["Preview could not be validated."] } };
+        }
         await saveHistory({
           id: started.job_id,
           createdAt: new Date().toISOString(),
@@ -417,6 +820,31 @@ function bind(): void {
     render();
   });
   document.getElementById("tailor-btn")?.addEventListener("click", () => void runOptimize());
+  document.querySelectorAll<HTMLTextAreaElement>("#resume-text, #jd-text, #tool-resume, #tool-jd, #tool-jds").forEach((el) => {
+    el.addEventListener("input", () => {
+      el.dataset.hydrated = "1";
+    });
+  });
+  const showFileName = (inputId: string, assign: (file: File) => void) => {
+    document.getElementById(inputId)?.addEventListener("change", (event) => {
+      const file = (event.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      assign(file);
+      const span = (event.target as HTMLElement).parentElement?.querySelector("span");
+      if (span) span.textContent = file.name;
+    });
+  };
+  showFileName("resume-file", (file) => {
+    state.resumeFile = file;
+    state.resumeFileName = file.name;
+  });
+  showFileName("jd-file", (file) => {
+    state.jdFileName = file.name;
+  });
+  showFileName("tool-resume-file", (file) => {
+    state.resumeFile = file;
+    state.resumeFileName = file.name;
+  });
   document.querySelectorAll("[data-download]").forEach((node) => {
     node.addEventListener("click", () => {
       const format = (node as HTMLElement).dataset.download || "pdf";
@@ -447,59 +875,149 @@ function bind(): void {
     await refreshHistory();
   });
 
-  const show = (data: any) => {
-    const output = document.getElementById("tool-output");
-    const notice = data?.llm_notice ? `<p class="muted" role="status">${escapeHtml(String(data.llm_notice))}</p>` : "";
-    if (output) output.innerHTML = `${notice}<pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+  const resumePayload = async () => {
+    captureForm();
+    const file = state.resumeFile || (document.getElementById("tool-resume-file") as HTMLInputElement | null)?.files?.[0] || null;
+    if (state.resumeLocked && state.resume && !file) return { resume: state.resume, resume_text: state.resumeText };
+    if (!file && !state.resumeText.trim() && !state.resume) throw new Error("Upload or paste a resume.");
+    const parsed = await parseResume(file, state.resumeText);
+    state.resume = parsed.resume;
+    state.resumeMarkdown = parsed.markdown;
+    state.resumeText = plainResumeText(parsed) || state.resumeText;
+    fillTextarea("tool-resume", state.resumeText);
+    state.resumeLocked = true;
+    persistResume();
+    return { resume: parsed.resume, resume_text: state.resumeText || parsed.markdown };
   };
-  const fail = (error: unknown) => {
-    const target = document.getElementById("tool-error");
-    if (target) target.textContent = error instanceof Error ? error.message : "Request failed";
-  };
-  const resumeValue = () => (document.getElementById("tool-resume") as HTMLTextAreaElement | null)?.value || "";
 
-  document.getElementById("run-analyze")?.addEventListener("click", async () => {
-    try { show(await postJson("/api/analyze", { text: resumeValue() })); } catch (error) { fail(error); }
-  });
-  document.getElementById("run-summary")?.addEventListener("click", async () => {
-    try { show(await postJson("/api/summary", { text: resumeValue() })); } catch (error) { fail(error); }
-  });
-  document.getElementById("run-bullets")?.addEventListener("click", async () => {
-    try { show(await postJson("/api/enhance-bullets", { text: resumeValue() })); } catch (error) { fail(error); }
-  });
-  document.getElementById("run-linkedin")?.addEventListener("click", async () => {
-    try { show(await postJson("/api/linkedin", { text: resumeValue() })); } catch (error) { fail(error); }
-  });
-  document.getElementById("run-chat")?.addEventListener("click", async () => {
+  const runTool = async (kind: string, label: string, work: () => Promise<any>) => {
+    if (state.toolBusy) return;
+    captureForm();
+    state.toolKind = kind;
+    state.toolBusy = true;
+    state.toolBusyLabel = label;
+    state.toolError = "";
+    state.toolResult = null;
+    showToolLoading(label);
     try {
-      const question = (document.getElementById("chat-question") as HTMLTextAreaElement).value;
-      show(await postJson("/api/chat", { resume_text: resumeValue(), question }));
-    } catch (error) { fail(error); }
+      state.toolResult = await work();
+    } catch (error) {
+      state.toolError = error instanceof Error ? error.message : "Request failed";
+      state.toolResult = null;
+    } finally {
+      state.toolBusy = false;
+      state.toolBusyLabel = "";
+      render();
+    }
+  };
+
+  document.getElementById("change-resume")?.addEventListener("click", () => {
+    state.resumeLocked = false;
+    state.resumeFile = null;
+    state.resumeFileName = "";
+    render();
   });
-  document.getElementById("run-match")?.addEventListener("click", async () => {
-    try {
-      const raw = (document.getElementById("tool-jds") as HTMLTextAreaElement).value;
-      const job_descriptions = raw.split(/\n---\n/).map((item) => item.trim()).filter(Boolean);
-      show(await postJson("/api/match", { resume_text: resumeValue(), job_descriptions }));
-    } catch (error) { fail(error); }
+  document.getElementById("tool-retry")?.addEventListener("click", () => {
+    const map: Record<string, string> = {
+      interview: "run-interview",
+      cover: "run-cover",
+      analyze: "run-analyze",
+      match: "run-match",
+      gap: "run-gap",
+      bullets: "run-bullets",
+      linkedin: "run-linkedin",
+      chat: "run-chat",
+      summary: "run-summary",
+    };
+    document.getElementById(map[state.toolKind] || "")?.dispatchEvent(new Event("click"));
   });
-  document.getElementById("run-gap")?.addEventListener("click", async () => {
-    try {
-      const jd = ((document.getElementById("tool-jds") as HTMLTextAreaElement).value.split(/\n---\n/)[0] || "").trim();
-      show(await postJson("/api/skills-gap", { resume_text: resumeValue(), job_description: jd }));
-    } catch (error) { fail(error); }
+  document.getElementById("retry-meta")?.addEventListener("click", () => void loadMeta());
+  document.querySelectorAll("[data-use-template]").forEach((node) => {
+    node.addEventListener("click", () => {
+      persistTemplate((node as HTMLElement).dataset.useTemplate || "professional_classic");
+      navigate("/optimize");
+    });
   });
-  document.getElementById("run-cover")?.addEventListener("click", async () => {
-    try {
-      const job_description = (document.getElementById("tool-jd") as HTMLTextAreaElement).value;
-      show(await postJson("/api/cover-letter", { resume_text: resumeValue(), job_description }));
-    } catch (error) { fail(error); }
+  document.getElementById("copy-questions")?.addEventListener("click", async () => {
+    const source = (document.getElementById("copy-source") as HTMLTextAreaElement | null)?.value || "";
+    await navigator.clipboard.writeText(source);
   });
-  document.getElementById("run-interview")?.addEventListener("click", async () => {
-    try {
-      const job_description = (document.getElementById("tool-jd") as HTMLTextAreaElement).value;
-      show(await postJson("/api/interview", { resume_text: resumeValue(), job_description }));
-    } catch (error) { fail(error); }
+  document.getElementById("download-cover-pdf")?.addEventListener("click", () => {
+    void downloadCover(state.toolResult?.cover_letter || "", state.resume?.contact?.name || null, "pdf", state.resume, {
+      recipient_name: state.recipientName,
+      recipient_title: state.recipientTitle,
+      organization: state.recipientCompany,
+    });
+  });
+  document.getElementById("download-cover-docx")?.addEventListener("click", () => {
+    void downloadCover(state.toolResult?.cover_letter || "", state.resume?.contact?.name || null, "docx", state.resume, {
+      recipient_name: state.recipientName,
+      recipient_title: state.recipientTitle,
+      organization: state.recipientCompany,
+    });
+  });
+
+  document.getElementById("run-analyze")?.addEventListener("click", () => {
+    void runTool("analyze", "Analyzing your resume…", async () => {
+      const payload = await resumePayload();
+      return postJson("/api/analyze", { text: payload.resume_text || state.resumeMarkdown });
+    });
+  });
+  document.getElementById("run-summary")?.addEventListener("click", () => {
+    void runTool("summary", "Generating your summary…", async () => {
+      const payload = await resumePayload();
+      return postJson("/api/summary", { text: payload.resume_text || state.resumeMarkdown });
+    });
+  });
+  document.getElementById("run-bullets")?.addEventListener("click", () => {
+    void runTool("bullets", "Enhancing your bullets…", async () => {
+      const payload = await resumePayload();
+      return postJson("/api/enhance-bullets", { text: payload.resume_text || state.resumeMarkdown });
+    });
+  });
+  document.getElementById("run-linkedin")?.addEventListener("click", () => {
+    void runTool("linkedin", "Optimizing your LinkedIn profile…", async () => {
+      const payload = await resumePayload();
+      return postJson("/api/linkedin", { text: payload.resume_text || state.resumeMarkdown });
+    });
+  });
+  document.getElementById("run-chat")?.addEventListener("click", () => {
+    void runTool("chat", "Answering from your resume…", async () => {
+      const payload = await resumePayload();
+      const question = state.chatQuestion.trim();
+      if (!question) throw new Error("Enter a question.");
+      return postJson("/api/chat", { resume_text: payload.resume_text || state.resumeMarkdown, question });
+    });
+  });
+  document.getElementById("run-match")?.addEventListener("click", () => {
+    void runTool("match", "Comparing your resume with these jobs…", async () => {
+      const payload = await resumePayload();
+      const raw = state.jd;
+      const job_descriptions = raw.split(/\n---\n/).map((item: string) => item.trim()).filter(Boolean);
+      return postJson("/api/match", { resume_text: payload.resume_text || state.resumeMarkdown, job_descriptions });
+    });
+  });
+  document.getElementById("run-gap")?.addEventListener("click", () => {
+    void runTool("gap", "Checking your skills gap…", async () => {
+      const payload = await resumePayload();
+      const jd = (state.jd.split(/\n---\n/)[0] || "").trim();
+      return postJson("/api/skills-gap", { resume: payload.resume, resume_text: payload.resume_text, job_description: jd });
+    });
+  });
+  document.getElementById("run-cover")?.addEventListener("click", () => {
+    void runTool("cover", "Generating your cover letter…", async () => {
+      const payload = await resumePayload();
+      const job_description = state.jd;
+      return postJson("/api/cover-letter", { resume: payload.resume, resume_text: payload.resume_text, job_description });
+    });
+  });
+  document.getElementById("run-interview")?.addEventListener("click", () => {
+    void runTool("interview", "Generating interview questions…", async () => {
+      const payload = await resumePayload();
+      const job_description = state.jd;
+      if (!job_description.trim()) throw new Error("Paste a job description.");
+      return postJson("/api/interview", { resume: payload.resume, resume_text: payload.resume_text, job_description });
+    });
   });
   void refreshHistory();
 }
@@ -510,17 +1028,34 @@ function render(): void {
   captureForm();
   root.innerHTML = layout(pageContent());
   bind();
+  markHydratedFields();
+}
+
+async function loadMeta(): Promise<void> {
+  state.metaLoading = true;
+  state.metaError = "";
+  render();
+  try {
+    state.meta = await getMeta();
+  } catch (error) {
+    state.meta = { templates: [], gemini_configured: false };
+    state.metaError = error instanceof Error ? error.message : "Templates could not be loaded.";
+  } finally {
+    state.metaLoading = false;
+    render();
+  }
 }
 
 async function boot(): Promise<void> {
   applyTheme(theme());
-  try {
-    state.meta = await getMeta();
-  } catch {
-    state.meta = { templates: [], gemini_configured: false };
-  }
-  window.addEventListener("popstate", render);
+  state.templateId = localStorage.getItem("templateId") || state.templateId || "professional_classic";
+  window.addEventListener("popstate", () => {
+    captureForm();
+    persistResume();
+    render();
+  });
   render();
+  await loadMeta();
 }
 
 void boot();

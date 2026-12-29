@@ -57,10 +57,15 @@ class GeminiProvider:
         self.last_notice: str | None = None
         self.used_fallback = False
 
+    def _clear_notice(self) -> None:
+        self.last_notice = None
+        self.used_fallback = False
+
     async def generate_json(self, *, system: str, user: str, schema_name: str) -> dict[str, Any]:
         from app.providers.base import ModelOutputError
         from app.providers.normalize import normalize_model_payload
 
+        self._clear_notice()
         last_error: Exception | None = None
         for _attempt in range(2):
             text = await self._generate(system=system, user=user, json_mode=True, schema_name=schema_name)
@@ -77,6 +82,7 @@ class GeminiProvider:
         raise ModelOutputError("The model returned output this endpoint cannot use.") from last_error
 
     async def generate_text(self, *, system: str, user: str) -> str:
+        self._clear_notice()
         return await self._generate(system=system, user=user, json_mode=False, schema_name="text")
 
     async def _generate(self, *, system: str, user: str, json_mode: bool, schema_name: str) -> str:

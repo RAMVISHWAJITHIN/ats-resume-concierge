@@ -18,7 +18,9 @@ ATS Resume Concierge keeps the original Google ADK multi-agent playground and ad
 5. Deterministic ATS scorer computes a baseline
 6. Tailor rewrites wording using source evidence
 7. Claim validator blocks unsupported facts
-8. Documents are generated and scored again
+8. Structured resume JSON is validated, then a deterministic template renderer produces PDF and DOCX from one layout plan
+9. Document quality is checked before preview and download
+10. The tailored resume is scored again
 
 Gemini is used only when `GOOGLE_API_KEY` is set. The LLM never invents the ATS score.
 

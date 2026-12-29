@@ -48,6 +48,10 @@ class ProjectItem(BaseModel):
     description: str = ""
     bullets: list[str] = Field(default_factory=list)
     technologies: list[str] = Field(default_factory=list)
+    date: str | None = None
+    start: str | None = None
+    end: str | None = None
+    links: list[str] = Field(default_factory=list)
 
 
 class EducationItem(BaseModel):
@@ -56,6 +60,7 @@ class EducationItem(BaseModel):
     field: str | None = None
     dates: str | None = None
     details: str = ""
+    location: str | None = None
 
 
 class ResumeDocument(BaseModel):

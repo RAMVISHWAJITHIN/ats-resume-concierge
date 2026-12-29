@@ -81,3 +81,34 @@ export async function downloadExport(resume: unknown, templateId: string, format
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export async function previewResume(resume: unknown, templateId: string): Promise<any> {
+  return postJson("/api/preview", { resume, template_id: templateId, format: "pdf" });
+}
+
+export async function downloadCover(
+  text: string,
+  name: string | null,
+  format: string,
+  resume: unknown,
+  recipient: { recipient_name?: string; recipient_title?: string; organization?: string } = {},
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/export-cover-letter`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, name, format, resume, ...recipient }),
+  });
+  if (!response.ok) throw new Error("Cover letter download failed");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `cover-letter.${format}`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function pdfBlobUrl(base64: string): string {
+  const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  return URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+}

@@ -105,7 +105,8 @@ async def optimize_resume(
                     candidate.validation_issues = issues
                 tailored = candidate
                 llm_used = True
-                llm_notice = getattr(provider, "last_notice", None)
+                if getattr(provider, "used_fallback", False):
+                    llm_notice = getattr(provider, "last_notice", None)
                 current = score_document(tailored.document, clean_jd, jd=jd)
                 if current.total >= settings.target_ats_score:
                     break

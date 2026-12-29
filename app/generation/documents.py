@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import io
 import re
+from typing import Any
 
-from docx import Document
-from docx.shared import Inches, Pt
-from reportlab.lib.pagesizes import LETTER
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import inch
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from pypdf import PdfReader
 
+from app.generation.cover import build_cover_plan
+from app.generation.docx_render import render_docx
+from app.generation.layout import COVER_TIERS, TIERS, assert_floors, with_footer_margin
+from app.generation.pdf_render import render_pdf
+from app.generation.plan import build_resume_plan
+from app.generation.quality import inspect_docx_text, inspect_pdf
 from app.generation.templates import get_template, section_order
 from app.parsing.resume_parser import resume_to_markdown
 from app.schemas import ResumeDocument
@@ -24,167 +26,205 @@ def markdown_to_plain(markdown: str) -> str:
 
 
 def render_markdown(resume: ResumeDocument, template_id: str = "professional_classic") -> str:
-    # Keep a single-column, heading-based markdown representation.
     _ = section_order(template_id)
     return resume_to_markdown(resume)
 
 
-def _escape(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+def _page_count(pdf_bytes: bytes) -> int:
+    return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
 
 
-def generate_pdf(resume: ResumeDocument, template_id: str = "professional_classic") -> bytes:
-    template = get_template(template_id)
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=LETTER,
-        leftMargin=0.75 * inch,
-        rightMargin=0.75 * inch,
-        topMargin=0.7 * inch,
-        bottomMargin=0.7 * inch,
-        title=resume.contact.name or "Resume",
+def _render_resume_pair(
+    resume: ResumeDocument,
+    template_id: str,
+    page_size: str,
+    tier_index: int,
+    multipage: bool,
+) -> tuple[bytes, bytes, dict[str, Any], Any]:
+    tier = with_footer_margin(TIERS[tier_index], multipage)
+    assert_floors(tier)
+    plan = build_resume_plan(resume, template_id, tier, page_size)
+    pdf = render_pdf(plan, template_id, tier=tier)
+    pages = _page_count(pdf)
+    docx = render_docx(plan, template_id, tier=tier, multipage=pages > 1 or multipage)
+    report = inspect_pdf(pdf, plan, margin=tier.margin, page_name=page_size)
+    if not report.get("passed"):
+        # Keep the report honest: a broken or empty PDF cannot be marked valid.
+        report["passed"] = False
+    report["tier"] = tier.index
+    report["template_id"] = template_id
+    report["docx_text"] = inspect_docx_text(docx)
+    return pdf, docx, report, plan
+
+
+def fit_resume(
+    resume: ResumeDocument,
+    template_id: str = "professional_classic",
+    page_size: str = "letter",
+) -> dict[str, Any]:
+    get_template(template_id)
+    chosen = None
+    for index in range(4):
+        pdf, docx, report, plan = _render_resume_pair(resume, template_id, page_size, index, False)
+        if report["page_count"] == 1:
+            chosen = (pdf, docx, report, plan)
+            break
+    if chosen is None:
+        pdf, docx, report, plan = _render_resume_pair(resume, template_id, page_size, 0, True)
+        if report["page_count"] > 1 and report.get("last_page_fill", 1) < 0.20:
+            for index in range(1, 4):
+                cand_pdf, cand_docx, cand_report, cand_plan = _render_resume_pair(
+                    resume, template_id, page_size, index, True
+                )
+                if cand_report["page_count"] < report["page_count"]:
+                    pdf, docx, report, plan = cand_pdf, cand_docx, cand_report, cand_plan
+                    break
+        chosen = (pdf, docx, report, plan)
+    pdf, docx, report, plan = chosen
+    report["kind"] = "resume"
+    return {"pdf": pdf, "docx": docx, "validation": report, "plan": plan}
+
+
+def generate_pdf(
+    resume: ResumeDocument,
+    template_id: str = "professional_classic",
+    page_size: str = "letter",
+) -> bytes:
+    result = fit_resume(resume, template_id, page_size)
+    validate_pdf(result["pdf"], resume)
+    return result["pdf"]
+
+
+def generate_docx(
+    resume: ResumeDocument,
+    template_id: str = "professional_classic",
+    page_size: str = "letter",
+) -> bytes:
+    result = fit_resume(resume, template_id, page_size)
+    validate_docx(result["docx"], resume)
+    return result["docx"]
+
+
+def preview_resume(
+    resume: ResumeDocument,
+    template_id: str = "professional_classic",
+    page_size: str = "letter",
+) -> dict[str, Any]:
+    result = fit_resume(resume, template_id, page_size)
+    validation = dict(result["validation"])
+    validation.pop("extracted", None)
+    validation.pop("docx_text", None)
+    return {
+        "pdf": result["pdf"],
+        "docx": result["docx"],
+        "page_count": validation.get("page_count", 0),
+        "validation": validation,
+        "template_id": template_id,
+    }
+
+
+def _fit_cover(
+    text: str,
+    *,
+    name: str | None,
+    resume: ResumeDocument | None,
+    page_size: str,
+    template_id: str,
+    recipient_name: str | None = None,
+    recipient_title: str | None = None,
+    organization: str | None = None,
+    address: str | None = None,
+    subject: str | None = None,
+) -> dict[str, Any]:
+    last = None
+    for scale in COVER_TIERS:
+        plan = build_cover_plan(
+            text=text,
+            resume=resume,
+            name=name,
+            recipient_name=recipient_name,
+            recipient_title=recipient_title,
+            organization=organization,
+            address=address,
+            subject=subject,
+            page_size=page_size,
+            template_id=template_id,
+            scale=scale,
+        )
+        pdf = render_pdf(plan, template_id, cover=scale)
+        pages = _page_count(pdf)
+        docx = render_docx(plan, template_id, cover=scale, multipage=pages > 1)
+        report = inspect_pdf(pdf, plan, margin=min(scale.margin_x, scale.margin_y), page_name=page_size)
+        last = {"pdf": pdf, "docx": docx, "validation": report, "plan": plan, "scale": scale}
+        if pages == 1:
+            return last
+    assert last is not None
+    default = COVER_TIERS[0]
+    plan = build_cover_plan(
+        text=text,
+        resume=resume,
+        name=name,
+        recipient_name=recipient_name,
+        recipient_title=recipient_title,
+        organization=organization,
+        address=address,
+        subject=subject,
+        page_size=page_size,
+        template_id=template_id,
+        scale=default,
     )
-    styles = getSampleStyleSheet()
-    name_style = ParagraphStyle(
-        "Name",
-        parent=styles["Heading1"],
-        fontName=template["font"] if template["font"] != "Courier" else "Courier-Bold",
-        fontSize=16,
-        leading=20,
-        textColor=template["accent"],
-        spaceAfter=4,
-    )
-    heading_style = ParagraphStyle(
-        "Section",
-        parent=styles["Heading2"],
-        fontName="Times-Bold" if "Times" in template["font"] else "Helvetica-Bold",
-        fontSize=12,
-        leading=15,
-        spaceBefore=10,
-        spaceAfter=4,
-        textColor=template["accent"],
-    )
-    body_style = ParagraphStyle(
-        "Body",
-        parent=styles["BodyText"],
-        fontName=template["font"] if template["font"] != "Courier" else "Courier",
-        fontSize=10,
-        leading=13,
-    )
-    story = []
-    if resume.contact.name:
-        story.append(Paragraph(_escape(resume.contact.name), name_style))
-    contact_bits = [
-        bit
-        for bit in [resume.contact.email, resume.contact.phone, resume.contact.location, *resume.contact.links]
-        if bit
+    pdf = render_pdf(plan, template_id, cover=default)
+    pages = _page_count(pdf)
+    docx = render_docx(plan, template_id, cover=default, multipage=pages > 1)
+    report = inspect_pdf(pdf, plan, margin=min(default.margin_x, default.margin_y), page_name=page_size)
+    return {"pdf": pdf, "docx": docx, "validation": report, "plan": plan, "scale": default}
+
+
+def generate_cover_letter_pdf(
+    text: str,
+    name: str | None = None,
+    resume: ResumeDocument | None = None,
+    page_size: str = "letter",
+    **kwargs: Any,
+) -> bytes:
+    return _fit_cover(text, name=name, resume=resume, page_size=page_size, template_id="professional_classic", **kwargs)[
+        "pdf"
     ]
-    if contact_bits:
-        story.append(Paragraph(_escape(" | ".join(contact_bits)), body_style))
-    story.append(Spacer(1, 8))
-
-    markdown = render_markdown(resume, template_id)
-    seen_section = False
-    for line in markdown.splitlines():
-        if line.startswith("# "):
-            continue
-        if line.startswith("## "):
-            seen_section = True
-            story.append(Paragraph(_escape(line[3:]), heading_style))
-        elif not seen_section:
-            continue
-        elif line.startswith("- "):
-            story.append(Paragraph("• " + _escape(line[2:]), body_style))
-        elif line.strip():
-            story.append(Paragraph(_escape(line.replace("**", "")), body_style))
-        else:
-            story.append(Spacer(1, 4))
-    doc.build(story)
-    pdf = buffer.getvalue()
-    validate_pdf(pdf, resume)
-    return pdf
 
 
-def generate_docx(resume: ResumeDocument, template_id: str = "professional_classic") -> bytes:
-    _ = get_template(template_id)
-    document = Document()
-    section = document.sections[0]
-    section.top_margin = Inches(0.7)
-    section.bottom_margin = Inches(0.7)
-    section.left_margin = Inches(0.75)
-    section.right_margin = Inches(0.75)
-    style = document.styles["Normal"]
-    style.font.name = "Calibri"
-    style.font.size = Pt(11)
-
-    if resume.contact.name:
-        document.add_heading(resume.contact.name, level=0)
-    contact_bits = [
-        bit
-        for bit in [resume.contact.email, resume.contact.phone, resume.contact.location, *resume.contact.links]
-        if bit
+def generate_cover_letter_docx(
+    text: str,
+    name: str | None = None,
+    resume: ResumeDocument | None = None,
+    page_size: str = "letter",
+    **kwargs: Any,
+) -> bytes:
+    return _fit_cover(text, name=name, resume=resume, page_size=page_size, template_id="professional_classic", **kwargs)[
+        "docx"
     ]
-    if contact_bits:
-        document.add_paragraph(" | ".join(contact_bits))
-
-    markdown = render_markdown(resume, template_id)
-    seen_section = False
-    for line in markdown.splitlines():
-        if line.startswith("# "):
-            continue
-        if line.startswith("## "):
-            seen_section = True
-            document.add_heading(line[3:], level=1)
-        elif not seen_section:
-            continue
-        elif line.startswith("- "):
-            document.add_paragraph("• " + line[2:])
-        elif line.strip():
-            document.add_paragraph(line.replace("**", ""))
-    buffer = io.BytesIO()
-    document.save(buffer)
-    data = buffer.getvalue()
-    validate_docx(data, resume)
-    return data
 
 
-def generate_cover_letter_pdf(text: str, name: str | None = None) -> bytes:
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=LETTER, leftMargin=inch, rightMargin=inch, topMargin=inch, bottomMargin=inch)
-    styles = getSampleStyleSheet()
-    story = []
-    if name:
-        story.append(Paragraph(_escape(name), styles["Heading1"]))
-    for para in text.split("\n\n"):
-        if para.strip():
-            story.append(Paragraph(_escape(para.strip()).replace("\n", "<br/>"), styles["BodyText"]))
-            story.append(Spacer(1, 8))
-    doc.build(story)
-    return buffer.getvalue()
-
-
-def generate_cover_letter_docx(text: str, name: str | None = None) -> bytes:
-    document = Document()
-    if name:
-        document.add_heading(name, level=0)
-    for para in text.split("\n\n"):
-        if para.strip():
-            document.add_paragraph(para.strip())
-    buffer = io.BytesIO()
-    document.save(buffer)
-    return buffer.getvalue()
+def preview_cover_letter(
+    text: str,
+    name: str | None = None,
+    resume: ResumeDocument | None = None,
+    page_size: str = "letter",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    result = _fit_cover(text, name=name, resume=resume, page_size=page_size, template_id="professional_classic", **kwargs)
+    validation = dict(result["validation"])
+    validation.pop("extracted", None)
+    return {
+        "pdf": result["pdf"],
+        "docx": result["docx"],
+        "page_count": validation.get("page_count", 0),
+        "validation": validation,
+    }
 
 
 def validate_pdf(pdf_bytes: bytes, resume: ResumeDocument) -> None:
     if not pdf_bytes.startswith(b"%PDF"):
         raise ValueError("Generated PDF is invalid.")
-    from pypdf import PdfReader
-
     reader = PdfReader(io.BytesIO(pdf_bytes))
     extracted = "\n".join((page.extract_text() or "") for page in reader.pages)
     if resume.contact.name and resume.contact.name.split()[0] not in extracted:
@@ -196,8 +236,7 @@ def validate_pdf(pdf_bytes: bytes, resume: ResumeDocument) -> None:
 
 
 def validate_docx(docx_bytes: bytes, resume: ResumeDocument) -> None:
-    document = Document(io.BytesIO(docx_bytes))
-    text = "\n".join(p.text for p in document.paragraphs)
+    text = inspect_docx_text(docx_bytes)
     if resume.contact.name and resume.contact.name not in text:
         raise ValueError("Generated DOCX is missing the candidate name.")
     if not text.strip():

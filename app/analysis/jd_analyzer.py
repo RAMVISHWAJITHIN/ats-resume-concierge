@@ -6,6 +6,15 @@ import re
 
 from app.schemas import JobDescription, Requirement, RequirementCategory, RequirementKind
 
+SKILL_ALIASES = {
+    "js": "javascript",
+    "sklearn": "scikit-learn",
+    "node": "node.js",
+    "nodejs": "node.js",
+    "reactjs": "react",
+    "react.js": "react",
+}
+
 SKILL_CATALOG: dict[str, RequirementKind] = {
     "python": "language",
     "java": "language",
@@ -36,6 +45,8 @@ SKILL_CATALOG: dict[str, RequirementKind] = {
     "express": "framework",
     "pandas": "library",
     "numpy": "library",
+    "scikit-learn": "library",
+    "sklearn": "library",
     "pytorch": "library",
     "tensorflow": "library",
     "postgresql": "database",
@@ -94,7 +105,7 @@ def _find_title(text: str) -> str | None:
         stripped = line.strip()
         if 3 < len(stripped) < 80 and not stripped.endswith("."):
             if re.search(r"engineer|developer|manager|designer|analyst|scientist|intern|architect", stripped, re.I):
-                return stripped
+                return re.sub(r"^(job\s*title|title|role)\s*:\s*", "", stripped, flags=re.I).strip()
     match = re.search(
         r"(?:hiring|looking for|seeking)\s+(?:a|an)\s+([A-Z][A-Za-z0-9+/#. ]{3,60})",
         text,
@@ -158,12 +169,18 @@ def analyze_job_description(text: str) -> JobDescription:
     seen: set[str] = set()
     lowered = text.lower()
 
-    for skill, kind in SKILL_CATALOG.items():
+    catalog = dict(SKILL_CATALOG)
+    for alias, canonical in SKILL_ALIASES.items():
+        catalog.setdefault(alias, SKILL_CATALOG.get(canonical, "technical_skill"))
+
+    for skill, kind in catalog.items():
         pattern = r"(?<![A-Za-z0-9])" + re.escape(skill) + r"(?![A-Za-z0-9])"
         matches = list(re.finditer(pattern, lowered))
         if not matches:
             continue
-        key = skill.lower()
+        key = SKILL_ALIASES.get(skill.lower(), skill.lower())
+        kind = SKILL_CATALOG.get(key, kind)
+        skill = key
         if key in seen:
             continue
         seen.add(key)

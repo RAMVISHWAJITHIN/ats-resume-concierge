@@ -128,3 +128,7 @@ markers = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"app/generation/fonts" = "app/generation/fonts"
+"app/generation/static" = "app/generation/static"
