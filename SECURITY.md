@@ -40,4 +40,4 @@ Softer directed instructions are stripped and the request continues. A sentence 
 
 Legitimate resume lines are kept, including certification names such as `HackerRank JavaScript (Basic)` and bullets that mention human reviewers. Stripped text is removed from every parsed section before scoring, tailoring, and export.
 
-The scorer credits technical skills only from the skills section and from experience or project bullets. Education credit comes only from degree entries. Free text in achievements, education notes, or similar sections cannot add skills or degrees.
+The scorer credits skills only from the skills list and from experience or project bullets. Experience credit comes only from those bullets. Education credit comes only from degree entries. The Professional Summary and other free text cannot add skills, experience, or education credit.

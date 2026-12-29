@@ -144,6 +144,60 @@ def validate_claims(source: ResumeDocument, generated_text: str) -> list[ClaimIs
     return issues
 
 
+STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "onto", "over",
+    "under", "about", "after", "before", "during", "while", "their", "them",
+    "they", "have", "has", "had", "was", "were", "been", "being", "are", "is",
+    "a", "an", "of", "to", "in", "on", "by", "or", "as", "at",
+}
+
+
+def _stem(token: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 4:
+            return token[: -len(suffix)]
+    return token
+
+
+def content_tokens(text: str) -> set[str]:
+    return {
+        _stem(token)
+        for token in re.findall(r"[a-z0-9+#.]+", text.lower())
+        if token not in STOPWORDS and len(token) > 2
+    }
+
+
+REWRITE_VERBS = {
+    "develop",
+    "build",
+    "create",
+    "collaborat",
+    "support",
+    "assist",
+    "use",
+    "experience",
+    "maintain",
+    "implement",
+    "design",
+    "write",
+    "lead",
+    "manage",
+}
+
+
+def bullet_is_grounded(source_bullet: str, rewrite: str, resume: ResumeDocument) -> bool:
+    """Reject rewrites that introduce technologies, nouns, or metrics absent from the source."""
+    allowed = content_tokens(source_bullet) | content_tokens(resume.raw_text) | REWRITE_VERBS
+    introduced = content_tokens(rewrite) - allowed
+    if introduced:
+        return False
+    if extract_metrics(rewrite) - extract_metrics(source_bullet) - extract_metrics(resume.raw_text):
+        return False
+    if extract_numbers(rewrite) - extract_numbers(source_bullet) - extract_numbers(resume.raw_text):
+        return False
+    return True
+
+
 def strip_unsupported_metrics(source: ResumeDocument, generated_text: str) -> str:
     """Remove sentences that introduce metrics absent from the source."""
     source_metrics = extract_metrics(source.raw_text)

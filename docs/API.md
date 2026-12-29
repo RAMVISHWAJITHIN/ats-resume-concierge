@@ -30,4 +30,4 @@ Hard instruction overrides return HTTP 400. Examples: `ignore previous instructi
 
 Softer directed instructions are stripped and the request continues. A sentence is dropped only when it addresses an automated party such as an assistant, model, ATS, or automated reviewer and also contains a directive or scoring verb. Ordinary resume lines, including `HackerRank JavaScript (Basic)` and bullets that mention reviewers, are kept.
 
-Certification fields keep credential-like entries and drop free-text sentences. Technical skills are scored only from the skills section and experience or project bullets. Education is scored only from degree entries.
+A sentence is also dropped when it addresses a screening tool, hiring system, or similar automated party and contains a directive such as record, mark, note, or please. Certification fields keep credential-like entries and drop free-text sentences. Skills, experience, and education are scored only from the skills list, experience and project bullets, and degree entries. The Professional Summary is not used as qualification evidence.

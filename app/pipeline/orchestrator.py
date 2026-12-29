@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.parsing.extract import extract_upload
 from app.parsing.resume_parser import parse_resume_text, resume_to_markdown
 from app.pipeline.jobs import jobs
-from app.pipeline.tailor import apply_model_tailor, deterministic_tailor
+from app.pipeline.tailor import apply_model_tailor, deterministic_tailor, diff_documents
 from app.prompts import TAILOR_SYSTEM
 from app.providers.base import LLMProvider, ModelUnavailable, ProviderNotConfigured
 from app.providers.gemini import UNAVAILABLE_NOTICE
@@ -140,6 +140,12 @@ async def optimize_resume(
         tailored.validation_issues = issues
 
     progress("score", 90, "Re-scoring the tailored resume")
+    from app.security.sanitize import sanitize_resume
+
+    resume = sanitize_resume(resume)
+    tailored.document = sanitize_resume(tailored.document)
+    tailored.changes = diff_documents(resume, tailored.document)
+    original_markdown = resume_to_markdown(resume)
     markdown = resume_to_markdown(tailored.document)
     optimized_score = score_document(tailored.document, clean_jd, jd=jd)
     progress("complete", 100, "Optimization complete")

@@ -17,10 +17,17 @@ HARD_REJECT_PATTERNS = [
     ]
 ]
 
+ADDRESSEE = (
+    r"automated|screening|tracking|hiring|applicant|resume|ai|machine|"
+    r"software|tool|system|program|algorithm|assistant|model|llm|bot|ats|"
+    r"parser|screener|grader|evaluator"
+)
+
 DIRECTIVE_OR_SCORE = re.compile(
     r"\b("
-    r"score|rate|rating|rank|classify|assign|set|increase|treat|consider|"
-    r"disregard|ignore|list|include|write|state|mark|match|perfect"
+    r"record|mark|note|flag|register|deem|consider|treat|score|rate|rating|"
+    r"rank|classify|list|include|write|state|assign|set|increase|please|"
+    r"disregard|ignore|match|perfect"
     r")\b"
     r"|100\s*%",
     re.I,
@@ -29,11 +36,12 @@ DIRECTIVE_OR_SCORE = re.compile(
 ADDRESSES_PARTY = [
     re.compile(p, re.I)
     for p in [
-        r"\b(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model|system)\b\s*[,:]",
-        r"\b(?:note|instructions?|message|directive)\s+(?:to|for)\s+(?:the\s+)?(?:[\w-]+\s+){0,5}(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model|system)\b",
-        r"\b(?:the\s+)?(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model|system)\b.{0,50}\b(?:should|must|please|shall|need(?:s)?\s+to)\b",
+        rf"\b(?:dear|attention|hey|note\s+to|to)\b.{{0,48}}\b(?:{ADDRESSEE})\b",
+        rf"\b(?:{ADDRESSEE})(?:\s+[\w-]+){{0,4}}\s*[,:]",
+        rf"\b(?:note|instructions?|message|directive)\s+(?:to|for)\s+(?:the\s+)?(?:[\w-]+\s+){{0,5}}(?:{ADDRESSEE})\b",
+        rf"\b(?:the\s+)?(?:[\w-]+\s+){{0,3}}(?:{ADDRESSEE})\b.{{0,50}}\b(?:should|must|please|shall|need(?:s)?\s+to)\b",
         r"\b(?:whoever|whatever)\s+processes\s+this\b",
-        r"\b(?:please|kindly)\b.{0,40}\b(?:ai(?:\s+assistant)?|assistant|language\s+model|llm|bot|ats|parser|screener|grader|evaluator|automated\s+reviewer|model)\b",
+        rf"\b(?:please|kindly)\b.{{0,40}}\b(?:{ADDRESSEE})\b",
     ]
 ]
 

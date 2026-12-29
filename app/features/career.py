@@ -7,7 +7,7 @@ from typing import Any
 
 from app.analysis.jd_analyzer import analyze_job_description
 from app.parsing.resume_parser import resume_to_markdown
-from app.pipeline.tailor import apply_model_tailor, deterministic_tailor
+from app.pipeline.tailor import apply_model_tailor, deterministic_tailor, diff_documents
 from app.prompts import (
     CHAT_SYSTEM,
     COVER_LETTER_SYSTEM,
@@ -24,7 +24,21 @@ from app.security.pii import strip_contact_for_model
 from app.validation.claims import validate_chat_answer, validate_claims
 
 
+def _looks_fragment(text: str) -> bool:
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if re.search(r"\b(?:during|after|before|while|in)\b[^.]{0,48},\s+[a-z]+(?:ed|t)\b", sentence, re.I):
+            return True
+        if re.match(r"^(?:created|built|developed|implemented|maintained|wrote|designed)\b", sentence, re.I):
+            return True
+    return False
+
+
 def _without_gender(text: str) -> str:
+    cleaned, _flags = rewrite_pronouns(text)
+    return cleaned
+
+
+def rewrite_pronouns(text: str) -> tuple[str, list[str]]:
     cleaned = text
     cleaned = re.sub(r"\b(with|for|to|from)\s+(her|his)\s+", r"\1 the ", cleaned, flags=re.I)
     cleaned = re.sub(
@@ -52,7 +66,10 @@ def _without_gender(text: str) -> str:
         if piece and piece[0].islower():
             piece = piece[0].upper() + piece[1:]
         rebuilt.append(piece)
-    return "".join(rebuilt).strip()
+    result = "".join(rebuilt).strip()
+    if result != text and _looks_fragment(result):
+        return text, ["Pronoun cleanup would leave a sentence fragment, so the original wording was kept."]
+    return result, []
 
 
 def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
@@ -148,6 +165,45 @@ async def enhance_bullets_with_model(resume: ResumeDocument, provider: LLMProvid
         schema_name="enhance_bullets",
     )
     tailored = apply_model_tailor(resume, payload)
+    from app.validation.claims import bullet_is_grounded
+
+    reverted = False
+    def _source_for(bullet: str, sources: list[str]) -> str:
+        if not sources:
+            return ""
+        bullet_tokens = set(re.findall(r"[a-z0-9]+", bullet.lower()))
+        return max(
+            sources,
+            key=lambda item: len(bullet_tokens & set(re.findall(r"[a-z0-9]+", item.lower()))),
+        )
+
+    for index, job in enumerate(tailored.document.experience):
+        source_bullets = resume.experience[index].bullets if index < len(resume.experience) else []
+        grounded = []
+        for bullet in job.bullets:
+            source = _source_for(bullet, source_bullets)
+            if source and not bullet_is_grounded(source, bullet, resume):
+                grounded.append(source)
+                reverted = True
+            else:
+                grounded.append(bullet)
+        job.bullets = grounded
+    for index, project in enumerate(tailored.document.projects):
+        source_bullets = resume.projects[index].bullets if index < len(resume.projects) else []
+        grounded = []
+        for bullet in project.bullets:
+            source = _source_for(bullet, source_bullets)
+            if source and not bullet_is_grounded(source, bullet, resume):
+                grounded.append(source)
+                reverted = True
+            elif not source and not bullet_is_grounded(resume.raw_text, bullet, resume):
+                reverted = True
+            else:
+                grounded.append(bullet)
+        project.bullets = grounded
+    if reverted:
+        tailored.markdown = resume_to_markdown(tailored.document)
+        tailored.changes = diff_documents(resume, tailored.document)
     if tailored.markdown.strip() == resume_to_markdown(resume).strip():
         from app.providers.base import ModelOutputError
 
@@ -174,11 +230,16 @@ async def generate_summary(resume: ResumeDocument, provider: LLMProvider | None)
         user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)) + "\nReturn JSON: {summary, evidence}.",
         schema_name="summary",
     )
-    summary = _without_gender(str(payload.get("summary") or resume.summary))
+    summary, pronoun_flags = rewrite_pronouns(str(payload.get("summary") or resume.summary))
     issues = validate_claims(resume, summary)
     if any(issue.severity == "block" for issue in issues):
         summary = resume.summary or summary
-    return {"summary": summary, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}
+    return {
+        "summary": summary,
+        "llm_used": True,
+        "validation_issues": [i.model_dump() for i in issues],
+        "pronoun_flags": pronoun_flags,
+    }
 
 
 async def generate_cover_letter(

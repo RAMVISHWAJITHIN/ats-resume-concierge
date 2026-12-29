@@ -208,6 +208,8 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
                 )
     for index, project in enumerate(revised.projects):
         source_bullets = original.projects[index].bullets if index < len(original.projects) else []
+        if not source_bullets and index < len(original.projects) and original.projects[index].description:
+            source_bullets = [original.projects[index].description]
         for bullet_index, (before, bullet) in enumerate(_align_bullets(source_bullets, project.bullets)):
             if before.strip() != bullet.strip():
                 changes.append(

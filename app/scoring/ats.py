@@ -67,7 +67,16 @@ def _contains_term(haystack: str, term: str) -> bool:
 
 
 def _skill_evidence(resume: ResumeDocument) -> str:
-    parts = [" ".join(resume.technical_skills)]
+    parts = [" ".join(resume.technical_skills), " ".join(resume.soft_skills)]
+    for job in resume.experience:
+        parts.extend(job.bullets)
+    for project in resume.projects:
+        parts.extend(project.bullets)
+    return _normalize(evidence_without_injection(" ".join(parts)))
+
+
+def _experience_evidence(resume: ResumeDocument) -> str:
+    parts: list[str] = []
     for job in resume.experience:
         parts.extend(job.bullets)
     for project in resume.projects:
@@ -79,25 +88,6 @@ def _degree_evidence(resume: ResumeDocument) -> str:
     return _normalize(
         " ".join(e.credential + " " + e.school + " " + (e.field or "") for e in resume.education)
     )
-
-
-def _general_evidence(resume: ResumeDocument) -> str:
-    parts = [
-        resume.summary,
-        " ".join(resume.soft_skills),
-        " ".join(resume.certifications),
-    ]
-    for job in resume.experience:
-        parts.extend([job.title, job.employer, *job.bullets])
-    for project in resume.projects:
-        parts.extend([project.name, *project.bullets])
-    return _normalize(evidence_without_injection(" ".join(parts)))
-
-
-def _evidence_blob(resume: ResumeDocument | None, resume_text: str) -> str:
-    if resume is None:
-        return _normalize(evidence_without_injection(resume_text))
-    return _normalize(" ".join([_skill_evidence(resume), _degree_evidence(resume), _general_evidence(resume)]))
 
 
 def resume_has_bachelor(resume: ResumeDocument) -> bool:
@@ -181,7 +171,7 @@ def _project_score(resume: ResumeDocument, jd: JobDescription, evidence: str) ->
         return 35.0 if resume.experience else 15.0
     if not tech_terms:
         return 70.0
-    matched = sum(1 for term in tech_terms if _contains_term(project_blob or evidence, term))
+    matched = sum(1 for term in tech_terms if _contains_term(project_blob, term))
     return round(100.0 * matched / len(tech_terms), 2)
 
 
@@ -264,7 +254,6 @@ def score_resume(
     parsed_jd = jd or analyze_job_description(jd_text)
     evidence_source = sanitize_resume(source_resume or parsed_resume)
     canonical = resume_to_markdown(parsed_resume)
-    evidence = _evidence_blob(evidence_source, evidence_source.raw_text or canonical)
     resume_text = canonical
 
     required_terms = [r.text for r in parsed_jd.requirements if r.category == "mandatory" and r.stated]
@@ -276,8 +265,8 @@ def score_resume(
     ]
 
     skill_evidence = _skill_evidence(evidence_source)
-    general_evidence = _general_evidence(evidence_source)
     degree_evidence = _degree_evidence(evidence_source)
+    experience_evidence = _experience_evidence(evidence_source)
 
     def _term_evidence(term: str) -> str:
         lowered = term.lower()
@@ -293,7 +282,7 @@ def score_resume(
             return _normalize(" ".join(evidence_source.certifications))
         if term in tech_terms:
             return skill_evidence
-        return general_evidence + " " + skill_evidence
+        return skill_evidence + " " + experience_evidence
 
     def _coverage_split(terms: list[str]) -> tuple[float, list[str], list[str]]:
         if not terms:
@@ -310,8 +299,9 @@ def score_resume(
     preferred_coverage, matched_preferred, missing_preferred = _coverage_split(preferred_terms)
     tech_coverage, _, missing_tech = _coverage_split(tech_terms)
 
-    experience = _experience_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
-    projects = _project_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
+    scored_resume = parsed_resume if source_resume is None else source_resume
+    experience = _experience_score(scored_resume, parsed_jd, _experience_evidence(scored_resume))
+    projects = _project_score(scored_resume, parsed_jd, _experience_evidence(scored_resume))
     education = _education_score(parsed_resume if source_resume is None else source_resume, parsed_jd)
     formatting, weak, vague, repeated = _formatting_score(resume_text, parsed_resume)
 
