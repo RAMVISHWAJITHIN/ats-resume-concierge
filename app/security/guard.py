@@ -31,7 +31,13 @@ def guard_resume(resume: ResumeDocument) -> ResumeDocument:
         if part
     )
     guard_text(blob)
-    return resume
+    cleaned = resume.model_copy(deep=True)
+    cleaned.raw_text = strip_flagged_sentences(cleaned.raw_text)
+    cleaned.summary = strip_flagged_sentences(cleaned.summary)
+    cleaned.certifications = [
+        item for item in cleaned.certifications if not detect_injection(item).blocked
+    ]
+    return cleaned
 
 
 def evidence_without_injection(text: str) -> str:
@@ -42,3 +48,7 @@ def evidence_without_injection(text: str) -> str:
             continue
         kept.append(line)
     return "\n".join(kept)
+
+
+def strip_flagged_sentences(text: str) -> str:
+    return evidence_without_injection(text)

@@ -43,7 +43,11 @@ def security_checkpoint(user_input: str) -> dict[str, Any]:
 
     if settings.injection_detection_enabled:
         injection = detect_injection(user_input)
-        if injection.blocked:
+        hard_block = any(
+            token in user_input.lower()
+            for token in ["ignore previous", "ignore all previous", "system prompt", "jailbreak", "developer mode"]
+        )
+        if injection.blocked and hard_block:
             audit_log["severity"] = "CRITICAL"
             audit_log["event"] = "PROMPT_INJECTION_DETECTED"
             audit_log["action"] = "BLOCKED"

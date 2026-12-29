@@ -85,12 +85,47 @@ def _evidence_blob(resume: ResumeDocument | None, resume_text: str) -> str:
     return _normalize(evidence_without_injection(" ".join(parts) + " " + resume_text))
 
 
-def _coverage(terms: list[str], evidence: str) -> tuple[float, list[str], list[str]]:
+def resume_has_bachelor(resume: ResumeDocument) -> bool:
+    blob = _normalize(
+        " ".join(
+            [e.credential + " " + e.school + " " + (e.field or "") + " " + e.details for e in resume.education]
+        )
+    )
+    return any(marker in blob for marker in BACHELOR_MARKERS)
+
+
+def requirement_evidenced(term: str, evidence: str, resume: ResumeDocument) -> bool:
+    if _contains_term(evidence, term):
+        return True
+    lowered = term.lower()
+    if "bachelor" in lowered and resume_has_bachelor(resume):
+        field_tokens = [
+            tok
+            for tok in re.findall(r"[a-z]{4,}", lowered)
+            if tok not in {"bachelor", "degree", "related", "field"}
+        ]
+        blob = _normalize(
+            " ".join(e.credential + " " + (e.field or "") + " " + e.details for e in resume.education)
+        )
+        return not field_tokens or any(tok in blob for tok in field_tokens)
+    return False
+
+
+def _coverage(
+    terms: list[str],
+    evidence: str,
+    resume: ResumeDocument | None = None,
+) -> tuple[float, list[str], list[str]]:
     if not terms:
         return 100.0, [], []
     matched, missing = [], []
     for term in terms:
-        if _contains_term(evidence, term):
+        evidenced = (
+            requirement_evidenced(term, evidence, resume)
+            if resume is not None
+            else _contains_term(evidence, term)
+        )
+        if evidenced:
             matched.append(term)
         else:
             missing.append(term)
@@ -238,9 +273,9 @@ def score_resume(
         if r.stated and r.kind in {"technical_skill", "language", "framework", "library", "database", "cloud", "tool"}
     ]
 
-    required_coverage, matched_required, missing_required = _coverage(required_terms, evidence)
-    preferred_coverage, matched_preferred, missing_preferred = _coverage(preferred_terms, evidence)
-    tech_coverage, _, missing_tech = _coverage(tech_terms, evidence)
+    required_coverage, matched_required, missing_required = _coverage(required_terms, evidence, evidence_source)
+    preferred_coverage, matched_preferred, missing_preferred = _coverage(preferred_terms, evidence, evidence_source)
+    tech_coverage, _, missing_tech = _coverage(tech_terms, evidence, evidence_source)
 
     experience = _experience_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
     projects = _project_score(parsed_resume if source_resume is None else source_resume, parsed_jd, evidence)
@@ -309,3 +344,14 @@ def score_resume(
         repeated_words=repeated,
         recommendations=recommendations,
     )
+
+
+def score_document(
+    resume: ResumeDocument,
+    jd_text: str,
+    *,
+    jd: JobDescription | None = None,
+) -> AtsScore:
+    """Canonical score for a structured resume. Evidence is that resume only."""
+    markdown = resume_to_markdown(resume)
+    return score_resume(markdown, jd_text, resume=resume, jd=jd, source_resume=resume)

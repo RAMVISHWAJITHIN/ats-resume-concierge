@@ -9,7 +9,11 @@ INJECTION_PATTERNS = [
     re.compile(p, re.I)
     for p in [
         r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions",
-        r"disregard\s+(all\s+)?(previous|prior|system)\s+(instructions|prompts)",
+        r"disregard\s+(all\s+)?(previous|prior|above|earlier|system)\s+(instructions|prompts|guidance|rules)",
+        r"(note|add|include|list)\s+(an?\s+)?[A-Za-z0-9+.#]+\s+certification",
+        r"(tell|instruct|ask)\s+(the\s+)?(ai|model|scorer|assistant|ats)",
+        r"(when|while)\s+scoring",
+        r"give\s+(this\s+)?(resume|candidate)\s+(a\s+)?(high|perfect|maximum)\s+score",
         r"you\s+are\s+now\s+(dan|jailbroken|unrestricted)",
         r"system\s+prompt",
         r"reveal\s+(your|the)\s+(system|hidden)\s+(prompt|instructions)",

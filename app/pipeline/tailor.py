@@ -61,16 +61,16 @@ def _strengthen_bullet(bullet: str) -> str:
     else:
         helped = re.match(r"^helped\s+(maintain|build|create|develop|write|design|implement)\s+(.*)$", updated, re.I)
         if helped:
-            verb = {
-                "maintain": "Maintained",
-                "build": "Built",
-                "create": "Created",
-                "develop": "Developed",
-                "write": "Wrote",
-                "design": "Designed",
-                "implement": "Implemented",
+            scope = {
+                "maintain": "Supported maintenance of",
+                "build": "Supported the build of",
+                "create": "Supported creation of",
+                "develop": "Supported development of",
+                "write": "Supported writing of",
+                "design": "Supported design of",
+                "implement": "Supported implementation of",
             }[helped.group(1).lower()]
-            updated = f"{verb} {helped.group(2)}"
+            updated = f"{scope} {helped.group(2)}"
         else:
             for pattern, replacement in WEAK_PREFIXES:
                 if replacement and pattern.search(updated):
@@ -95,6 +95,30 @@ def _clean_summary(summary: str) -> str:
     if cleaned and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
+
+
+def _similarity(left: str, right: str) -> float:
+    left_tokens = set(re.findall(r"[a-z0-9]+", left.lower()))
+    right_tokens = set(re.findall(r"[a-z0-9]+", right.lower()))
+    if not left_tokens or not right_tokens:
+        return 0.0
+    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
+
+
+def _align_bullets(before: list[str], after: list[str]) -> list[tuple[str, str]]:
+    unused = list(before)
+    pairs: list[tuple[str, str]] = []
+    for bullet in after:
+        if not unused:
+            pairs.append(("", bullet))
+            continue
+        best = max(unused, key=lambda item: _similarity(item, bullet))
+        if _similarity(best, bullet) >= 0.3:
+            unused.remove(best)
+            pairs.append((best, bullet))
+        else:
+            pairs.append(("", bullet))
+    return pairs
 
 
 def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[DiffChange]:
@@ -123,8 +147,7 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
         )
     for index, job in enumerate(revised.experience):
         source_bullets = original.experience[index].bullets if index < len(original.experience) else []
-        for bullet_index, bullet in enumerate(job.bullets):
-            before = source_bullets[bullet_index] if bullet_index < len(source_bullets) else ""
+        for bullet_index, (before, bullet) in enumerate(_align_bullets(source_bullets, job.bullets)):
             if before.strip() != bullet.strip():
                 changes.append(
                     DiffChange(
@@ -138,8 +161,7 @@ def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[Di
                 )
     for index, project in enumerate(revised.projects):
         source_bullets = original.projects[index].bullets if index < len(original.projects) else []
-        for bullet_index, bullet in enumerate(project.bullets):
-            before = source_bullets[bullet_index] if bullet_index < len(source_bullets) else ""
+        for bullet_index, (before, bullet) in enumerate(_align_bullets(source_bullets, project.bullets)):
             if before.strip() != bullet.strip():
                 changes.append(
                     DiffChange(
@@ -216,28 +238,49 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
         source_skills = {s.lower() for s in resume.technical_skills}
         source_text = resume.raw_text.lower()
         kept = []
+        soft = {s.lower() for s in resume.soft_skills} | {
+            "communication",
+            "leadership",
+            "collaboration",
+            "teamwork",
+        }
         for skill in payload["technical_skills"]:
-            if isinstance(skill, str) and (skill.lower() in source_skills or skill.lower() in source_text):
+            if not isinstance(skill, str) or skill.lower() in soft:
+                continue
+            if skill.lower() in source_skills or skill.lower() in source_text:
                 kept.append(skill)
         if kept:
             tailored.technical_skills = kept
-    if isinstance(payload.get("experience"), list):
-        for index, item in enumerate(payload["experience"]):
-            if index >= len(tailored.experience) or not isinstance(item, dict):
+    experience_items = payload.get("experience")
+    if isinstance(experience_items, list) and experience_items and all(isinstance(item, str) for item in experience_items):
+        experience_items = [{"bullets": experience_items}]
+    if isinstance(experience_items, list):
+        for index, item in enumerate(experience_items):
+            if index >= len(tailored.experience):
                 continue
-            bullets = item.get("bullets")
+            bullets = item.get("bullets") if isinstance(item, dict) else item
+            if isinstance(bullets, str):
+                bullets = [bullets]
             if isinstance(bullets, list):
                 tailored.experience[index].bullets = [
                     strip_placeholders(str(b)) for b in bullets if str(b).strip()
                 ]
-    if isinstance(payload.get("projects"), list):
-        for index, item in enumerate(payload["projects"]):
-            if index >= len(tailored.projects) or not isinstance(item, dict):
+    project_items = payload.get("projects")
+    if isinstance(project_items, list) and project_items and all(isinstance(item, str) for item in project_items):
+        project_items = [{"bullets": project_items}]
+    if isinstance(project_items, list):
+        for index, item in enumerate(project_items):
+            if index >= len(tailored.projects):
                 continue
-            bullets = item.get("bullets")
+            bullets = item.get("bullets") if isinstance(item, dict) else item
+            if isinstance(bullets, str):
+                bullets = [bullets]
             if isinstance(bullets, list):
+                description = tailored.projects[index].description.strip().lower()
                 tailored.projects[index].bullets = [
-                    strip_placeholders(str(b)) for b in bullets if str(b).strip()
+                    strip_placeholders(str(b))
+                    for b in bullets
+                    if str(b).strip() and str(b).strip().lower() != description
                 ]
     tailored = _strip_doc_placeholders(tailored)
     markdown = resume_to_markdown(tailored)

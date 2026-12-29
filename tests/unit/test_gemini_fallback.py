@@ -50,7 +50,7 @@ async def test_provider_falls_back_to_configured_model(monkeypatch: pytest.Monke
     provider.last_notice = None
     provider.used_fallback = False
 
-    def fake_call(model: str, system: str, user: str, json_mode: bool) -> str:
+    def fake_call(model: str, system: str, user: str, json_mode: bool, schema_name: str = "text") -> str:
         if model == "gemini-3.5-flash-lite":
             raise NotFoundError("404 NOT_FOUND")
         return '{"ok": true}'

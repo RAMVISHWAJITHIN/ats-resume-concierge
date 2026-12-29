@@ -45,10 +45,9 @@ from app.pipeline.orchestrator import (
     parse_text_document,
 )
 from app.pipeline.tempfiles import cleanup_temp, temp_file_count
-from app.providers.base import ModelUnavailable, ProviderNotConfigured
+from app.providers.base import ModelOutputError, ModelUnavailable, ProviderNotConfigured
 from app.providers.gemini import UNAVAILABLE_NOTICE, get_provider
 from app.schemas import ResumeDocument
-from app.scoring.ats import score_resume
 from app.security.guard import FRIENDLY_REJECTION, guard_resume, guard_text
 from app.security.rate_limit import limiter
 from app.security.uploads import UploadError
@@ -132,6 +131,8 @@ async def _feature_with_fallback(provider, llm_call, fallback_call) -> dict[str,
         if notice:
             result["llm_notice"] = notice
         return result
+    except ModelOutputError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ModelUnavailable as exc:
         logger.warning(
             "Gemini model unavailable: status=%s model=%s",
@@ -265,8 +266,9 @@ def create_app() -> FastAPI:
         limiter.check(request)
         resume = _resume_from_payload(payload.resume_text, payload.resume)
         jd_text = guard_text(payload.job_description)
-        markdown = resume_to_markdown(resume)
-        result = score_resume(markdown, jd_text, resume=resume, source_resume=resume)
+        from app.scoring.ats import score_document
+
+        result = score_document(resume, jd_text)
         return result.model_dump()
 
     async def _run_optimize(job_id: str, resume: ResumeDocument, jd: str, template_id: str) -> None:
@@ -398,7 +400,9 @@ def create_app() -> FastAPI:
     @app.post("/api/export")
     async def export(request: Request, payload: ExportIn) -> Response:
         limiter.check(request)
-        resume = ResumeDocument.model_validate(payload.resume)
+        from app.pipeline.tailor import _strip_doc_placeholders
+
+        resume = _strip_doc_placeholders(ResumeDocument.model_validate(payload.resume))
         fmt = payload.format.lower()
         if fmt == "pdf":
             data = generate_pdf(resume, payload.template_id)

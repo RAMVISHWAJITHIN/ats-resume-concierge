@@ -25,6 +25,10 @@ class ProviderNotConfigured(RuntimeError):
     """Raised when Gemini is required but no API key is configured."""
 
 
+class ModelOutputError(RuntimeError):
+    """Raised when the model returns JSON the endpoint cannot use."""
+
+
 class ModelUnavailable(RuntimeError):
     """Raised when the configured Gemini model returns 404 or 503 and no fallback works."""
 

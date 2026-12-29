@@ -103,7 +103,7 @@ def test_deterministic_grammar() -> None:
     assert "Owned creating" not in blob
     assert "Supported maintain" not in blob
     assert "Created REST APIs." in blob
-    assert "Maintained MongoDB queries." in blob
+    assert "Supported maintenance of MongoDB queries." in blob
     assert not tailored.document.summary.lower().startswith("and ")
 
 

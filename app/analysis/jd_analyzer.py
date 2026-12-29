@@ -142,6 +142,13 @@ def _category_for_span(text: str, start: int) -> RequirementCategory:
     return "contextual"
 
 
+_CATEGORY_RANK = {"mandatory": 4, "preferred": 3, "optional": 2, "contextual": 1}
+
+
+def _strongest_category(categories: list[RequirementCategory]) -> RequirementCategory:
+    return max(categories, key=lambda item: _CATEGORY_RANK[item])
+
+
 def _weight(category: RequirementCategory) -> float:
     return {"mandatory": 1.0, "preferred": 0.6, "optional": 0.3, "contextual": 0.2}[category]
 
@@ -153,14 +160,14 @@ def analyze_job_description(text: str) -> JobDescription:
 
     for skill, kind in SKILL_CATALOG.items():
         pattern = r"(?<![A-Za-z0-9])" + re.escape(skill) + r"(?![A-Za-z0-9])"
-        match = re.search(pattern, lowered)
-        if not match:
+        matches = list(re.finditer(pattern, lowered))
+        if not matches:
             continue
         key = skill.lower()
         if key in seen:
             continue
         seen.add(key)
-        category = _category_for_span(text, match.start())
+        category = _strongest_category([_category_for_span(text, match.start()) for match in matches])
         requirements.append(
             Requirement(
                 text=skill,
@@ -172,9 +179,9 @@ def analyze_job_description(text: str) -> JobDescription:
         )
 
     for skill in SOFT_SKILLS:
-        match = re.search(r"\b" + re.escape(skill) + r"\b", lowered)
-        if match:
-            category = _category_for_span(text, match.start())
+        matches = list(re.finditer(r"\b" + re.escape(skill) + r"\b", lowered))
+        if matches:
+            category = _strongest_category([_category_for_span(text, match.start()) for match in matches])
             requirements.append(
                 Requirement(
                     text=skill,

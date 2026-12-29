@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.analysis.jd_analyzer import analyze_job_description
@@ -21,6 +22,11 @@ from app.scoring.ats import VAGUE_PHRASES, score_resume
 from app.security.injection import wrap_untrusted
 from app.security.pii import strip_contact_for_model
 from app.validation.claims import validate_chat_answer, validate_claims
+
+
+def _without_gender(text: str) -> str:
+    cleaned = re.sub(r"\b(she|he|her|his|hers|him)\b", "", text, flags=re.I)
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
 
 
 def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
@@ -116,6 +122,10 @@ async def enhance_bullets_with_model(resume: ResumeDocument, provider: LLMProvid
         schema_name="enhance_bullets",
     )
     tailored = apply_model_tailor(resume, payload)
+    if tailored.markdown.strip() == resume_to_markdown(resume).strip():
+        from app.providers.base import ModelOutputError
+
+        raise ModelOutputError("The model returned no usable bullet rewrites.")
     return {
         "markdown": tailored.markdown,
         "changes": [change.model_dump() for change in tailored.changes],
@@ -138,7 +148,7 @@ async def generate_summary(resume: ResumeDocument, provider: LLMProvider | None)
         user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)) + "\nReturn JSON: {summary, evidence}.",
         schema_name="summary",
     )
-    summary = str(payload.get("summary") or resume.summary)
+    summary = _without_gender(str(payload.get("summary") or resume.summary))
     issues = validate_claims(resume, summary)
     if any(issue.severity == "block" for issue in issues):
         summary = resume.summary or summary
@@ -245,6 +255,13 @@ async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None
     issues = validate_claims(resume, blob)
     if any(issue.severity == "block" for issue in issues):
         return {"headline": headline, "about": about, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}
+    from app.pipeline.tailor import _clean_summary, _strengthen_bullet
+
+    payload["about"] = _without_gender(_clean_summary(str(payload.get("about") or about)))
+    payload["headline"] = _without_gender(str(payload.get("headline") or headline))
+    payload["experience_bullets"] = [
+        _strengthen_bullet(str(item)) for item in payload.get("experience_bullets") or []
+    ]
     payload["llm_used"] = True
     return payload
 
