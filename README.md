@@ -57,7 +57,8 @@ See `.env.example` and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 | Variable | Purpose |
 | --- | --- |
 | `GOOGLE_API_KEY` | Server-side Gemini key from [Google AI Studio](https://aistudio.google.com/apikey) |
-| `GEMINI_MODEL` | Gemini model id, default `gemini-2.5-flash` |
+| `GEMINI_MODEL` | Gemini model id, default `gemini-3.5-flash-lite` |
+| `GEMINI_FALLBACK_MODEL` | Optional model used if the primary model returns 404 or 503 |
 | `CORS_ORIGINS` | Allowed browser origins |
 | `RATE_LIMIT_PER_MINUTE` | Per-IP request limit |
 
@@ -81,7 +82,7 @@ Live Gemini tests run only when `GOOGLE_API_KEY` is set.
 
 ## Deployment
 
-A container host is the recommended production target. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+A container host is the recommended production target. Render steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Contributing
 

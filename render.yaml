@@ -1,0 +1,22 @@
+# Render Blueprint for ATS Resume Concierge.
+# Free Docker web service. GOOGLE_API_KEY is prompted at Blueprint creation and is never stored in git.
+services:
+  - type: web
+    name: ats-resume-concierge
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-3.5-flash
+      - key: ENVIRONMENT
+        value: production
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.onrender\.com
+      - key: CORS_ORIGINS
+        value: https://ats-resume-concierge.onrender.com

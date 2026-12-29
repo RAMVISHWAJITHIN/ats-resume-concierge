@@ -7,14 +7,26 @@ from typing import Any
 
 from app.parsing.resume_parser import resume_to_markdown
 from app.schemas import DiffChange, JobDescription, ResumeDocument, TailoredResume
-from app.validation.claims import validate_claims
+from app.validation.claims import strip_placeholders, validate_claims
+
+GERUND_TO_PAST = {
+    "creating": "Created",
+    "building": "Built",
+    "developing": "Developed",
+    "maintaining": "Maintained",
+    "managing": "Managed",
+    "writing": "Wrote",
+    "designing": "Designed",
+    "implementing": "Implemented",
+    "supporting": "Supported",
+    "leading": "Led",
+}
 
 WEAK_PREFIXES = [
-    (re.compile(r"^responsible for\s+", re.I), "Owned "),
+    (re.compile(r"^responsible for\s+", re.I), None),
     (re.compile(r"^worked on\s+", re.I), "Developed "),
-    (re.compile(r"^helped with\s+", re.I), "Supported "),
-    (re.compile(r"^helped\s+", re.I), "Supported "),
-    (re.compile(r"^assisted with\s+", re.I), "Supported "),
+    (re.compile(r"^helped with\s+", re.I), "Assisted with "),
+    (re.compile(r"^assisted with\s+", re.I), "Assisted with "),
 ]
 
 VAGUE_REPLACEMENTS = {
@@ -26,94 +38,170 @@ VAGUE_REPLACEMENTS = {
 }
 
 
+def _as_str_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item).strip()]
+    return [str(value)]
+
+
 def _strengthen_bullet(bullet: str) -> str:
-    updated = bullet.strip()
-    for pattern, replacement in WEAK_PREFIXES:
-        if pattern.search(updated):
-            updated = pattern.sub(replacement, updated)
-            break
+    updated = strip_placeholders(bullet.strip())
+    responsible = re.match(
+        r"^responsible for\s+(creating|building|developing|maintaining|managing|writing|designing|implementing|supporting|leading)\s+(.*)$",
+        updated,
+        re.I,
+    )
+    if responsible:
+        verb = GERUND_TO_PAST[responsible.group(1).lower()]
+        updated = f"{verb} {responsible.group(2)}"
+    else:
+        helped = re.match(r"^helped\s+(maintain|build|create|develop|write|design|implement)\s+(.*)$", updated, re.I)
+        if helped:
+            verb = {
+                "maintain": "Maintained",
+                "build": "Built",
+                "create": "Created",
+                "develop": "Developed",
+                "write": "Wrote",
+                "design": "Designed",
+                "implement": "Implemented",
+            }[helped.group(1).lower()]
+            updated = f"{verb} {helped.group(2)}"
+        else:
+            for pattern, replacement in WEAK_PREFIXES:
+                if replacement and pattern.search(updated):
+                    updated = pattern.sub(replacement, updated)
+                    break
+            if re.match(r"^responsible for\s+", updated, re.I):
+                rest = re.sub(r"^responsible for\s+", "", updated, flags=re.I)
+                updated = rest[0].upper() + rest[1:] if rest else updated
     if updated and updated[0].islower():
         updated = updated[0].upper() + updated[1:]
-    if updated and not updated.endswith("."):
+    if updated and updated[-1] not in ".!?":
         updated += "."
     return updated
+
+
+def _clean_summary(summary: str) -> str:
+    cleaned = summary
+    for phrase in VAGUE_REPLACEMENTS:
+        cleaned = re.sub(rf"\b{re.escape(phrase)}\b,?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
+    cleaned = re.sub(r"^(and|or)\s+", "", cleaned, flags=re.I)
+    if cleaned and cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned
+
+
+def diff_documents(original: ResumeDocument, revised: ResumeDocument) -> list[DiffChange]:
+    changes: list[DiffChange] = []
+    if original.summary.strip() != revised.summary.strip():
+        changes.append(
+            DiffChange(
+                id="summary",
+                section="summary",
+                original=original.summary,
+                revised=revised.summary,
+                rationale="Updated the summary using only evidence from the original resume.",
+                evidence=[original.summary] if original.summary else [],
+            )
+        )
+    if original.technical_skills != revised.technical_skills:
+        changes.append(
+            DiffChange(
+                id="skills",
+                section="skills",
+                original=", ".join(original.technical_skills),
+                revised=", ".join(revised.technical_skills),
+                rationale="Reordered skills already present on the resume.",
+                evidence=list(revised.technical_skills),
+            )
+        )
+    for index, job in enumerate(revised.experience):
+        source_bullets = original.experience[index].bullets if index < len(original.experience) else []
+        for bullet_index, bullet in enumerate(job.bullets):
+            before = source_bullets[bullet_index] if bullet_index < len(source_bullets) else ""
+            if before.strip() != bullet.strip():
+                changes.append(
+                    DiffChange(
+                        id=f"exp-{index}-{bullet_index}",
+                        section="experience",
+                        original=before,
+                        revised=bullet,
+                        rationale="Rewrote the bullet without adding unsupported claims.",
+                        evidence=[before] if before else [],
+                    )
+                )
+    for index, project in enumerate(revised.projects):
+        source_bullets = original.projects[index].bullets if index < len(original.projects) else []
+        for bullet_index, bullet in enumerate(project.bullets):
+            before = source_bullets[bullet_index] if bullet_index < len(source_bullets) else ""
+            if before.strip() != bullet.strip():
+                changes.append(
+                    DiffChange(
+                        id=f"proj-{index}-{bullet_index}",
+                        section="projects",
+                        original=before,
+                        revised=bullet,
+                        rationale="Rewrote the project bullet without adding unsupported claims.",
+                        evidence=[before] if before else [],
+                    )
+                )
+    return changes
+
+
+def _strip_doc_placeholders(resume: ResumeDocument) -> ResumeDocument:
+    cleaned = resume.model_copy(deep=True)
+    cleaned.summary = strip_placeholders(cleaned.summary)
+    for job in cleaned.experience:
+        job.bullets = [strip_placeholders(bullet) for bullet in job.bullets if strip_placeholders(bullet)]
+    for project in cleaned.projects:
+        project.bullets = [strip_placeholders(bullet) for bullet in project.bullets if strip_placeholders(bullet)]
+        project.description = strip_placeholders(project.description)
+    return cleaned
 
 
 def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> TailoredResume:
     """Improve wording using only source evidence. Used as a safe baseline and as a fallback."""
     tailored = resume.model_copy(deep=True)
-    changes: list[DiffChange] = []
     follow_ups: list[str] = []
     placeholders: list[str] = []
 
-    evidenced = {skill.lower() for skill in resume.technical_skills}
-    evidenced.update(token.lower() for token in re.findall(r"[A-Za-z][A-Za-z0-9+.#]+", resume.raw_text))
-
-    # Reorder skills to surface JD-relevant skills the candidate already has.
     jd_skills = [req.text for req in jd.requirements if req.stated]
     prioritized = [skill for skill in tailored.technical_skills if skill.lower() in {s.lower() for s in jd_skills}]
     remainder = [skill for skill in tailored.technical_skills if skill not in prioritized]
-    if prioritized and prioritized != tailored.technical_skills[: len(prioritized)]:
-        original = ", ".join(resume.technical_skills)
+    if prioritized:
         tailored.technical_skills = prioritized + remainder
-        changes.append(
-            DiffChange(
-                id="skills-order",
-                section="skills",
-                original=original,
-                revised=", ".join(tailored.technical_skills),
-                rationale="Moved skills already present on the resume that match the job description forward.",
-                evidence=prioritized,
-            )
-        )
 
-    for job_index, job in enumerate(tailored.experience):
+    for job in tailored.experience:
         new_bullets = []
-        for bullet_index, bullet in enumerate(job.bullets):
+        for bullet in job.bullets:
             revised = _strengthen_bullet(bullet)
             new_bullets.append(revised)
-            if revised != bullet:
-                changes.append(
-                    DiffChange(
-                        id=f"exp-{job_index}-{bullet_index}",
-                        section="experience",
-                        original=bullet,
-                        revised=revised,
-                        rationale="Replaced a weak opener with a specific action verb without adding new claims.",
-                        evidence=[bullet],
-                    )
-                )
             if not re.search(r"\d", bullet):
                 follow_ups.append(
                     f"If you have a real metric for '{bullet[:80]}', share it and the bullet can use the X-Y-Z form."
                 )
-                placeholders.append("[optional: metric if known]")
+                placeholders.append("Optional: add a real metric only if you know it.")
         job.bullets = new_bullets
 
-    if tailored.summary:
-        cleaned = tailored.summary
-        for phrase in VAGUE_REPLACEMENTS:
-            cleaned = re.sub(rf"\b{re.escape(phrase)}\b,?\s*", "", cleaned, flags=re.I)
-        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
-        if cleaned != tailored.summary:
-            changes.append(
-                DiffChange(
-                    id="summary-vague",
-                    section="summary",
-                    original=tailored.summary,
-                    revised=cleaned,
-                    rationale="Removed vague self-description that was not backed by a specific accomplishment.",
-                    evidence=[tailored.summary],
-                )
-            )
-            tailored.summary = cleaned
+    for project in tailored.projects:
+        project.bullets = [_strengthen_bullet(bullet) for bullet in project.bullets]
 
+    if tailored.summary:
+        tailored.summary = _clean_summary(tailored.summary)
+
+    tailored = _strip_doc_placeholders(tailored)
     markdown = resume_to_markdown(tailored)
     issues = validate_claims(resume, markdown)
     return TailoredResume(
         document=tailored,
         markdown=markdown,
-        changes=changes,
+        changes=diff_documents(resume, tailored),
         follow_up_questions=list(dict.fromkeys(follow_ups))[:8],
         placeholders=list(dict.fromkeys(placeholders))[:4],
         validation_issues=issues,
@@ -123,7 +211,7 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
 def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> TailoredResume:
     tailored = resume.model_copy(deep=True)
     if isinstance(payload.get("summary"), str) and payload["summary"].strip():
-        tailored.summary = payload["summary"].strip()
+        tailored.summary = strip_placeholders(payload["summary"].strip())
     if isinstance(payload.get("technical_skills"), list):
         source_skills = {s.lower() for s in resume.technical_skills}
         source_text = resume.raw_text.lower()
@@ -139,38 +227,36 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
                 continue
             bullets = item.get("bullets")
             if isinstance(bullets, list):
-                tailored.experience[index].bullets = [str(b) for b in bullets if str(b).strip()]
-    raw_markdown = payload.get("markdown")
-    markdown = raw_markdown if isinstance(raw_markdown, str) else resume_to_markdown(tailored)
-    changes = []
-    for index, change in enumerate(payload.get("changes") or []):
-        if not isinstance(change, dict):
-            continue
-        changes.append(
-            DiffChange(
-                id=str(change.get("id") or f"chg-{index}"),
-                section=str(change.get("section") or "resume"),
-                original=str(change.get("original") or ""),
-                revised=str(change.get("revised") or ""),
-                rationale=str(change.get("rationale") or "Updated for clarity using source evidence."),
-                evidence=[str(e) for e in change.get("evidence") or []],
-            )
-        )
+                tailored.experience[index].bullets = [
+                    strip_placeholders(str(b)) for b in bullets if str(b).strip()
+                ]
+    if isinstance(payload.get("projects"), list):
+        for index, item in enumerate(payload["projects"]):
+            if index >= len(tailored.projects) or not isinstance(item, dict):
+                continue
+            bullets = item.get("bullets")
+            if isinstance(bullets, list):
+                tailored.projects[index].bullets = [
+                    strip_placeholders(str(b)) for b in bullets if str(b).strip()
+                ]
+    tailored = _strip_doc_placeholders(tailored)
+    markdown = resume_to_markdown(tailored)
     issues = validate_claims(resume, markdown)
     blocking = [issue for issue in issues if issue.severity == "block"]
     if blocking:
-        # Fall back to the deterministic rewrite rather than shipping fabricated claims.
         fallback = deterministic_tailor(resume, JobDescription(raw_text=""))
         fallback.validation_issues = issues
-        fallback.follow_up_questions = [
-            str(q) for q in payload.get("follow_up_questions") or fallback.follow_up_questions
-        ]
+        fallback.follow_up_questions = _as_str_list(payload.get("follow_up_questions")) or fallback.follow_up_questions
         return fallback
     return TailoredResume(
         document=tailored,
-        markdown=markdown if markdown.endswith("\n") else markdown + "\n",
-        changes=changes,
-        follow_up_questions=[str(q) for q in payload.get("follow_up_questions") or []],
-        placeholders=[str(p) for p in payload.get("placeholders") or []],
+        markdown=markdown,
+        changes=diff_documents(resume, tailored),
+        follow_up_questions=_as_str_list(payload.get("follow_up_questions")),
+        placeholders=[
+            item
+            for item in _as_str_list(payload.get("placeholders"))
+            if "optional" in item.lower() or "metric" in item.lower()
+        ],
         validation_issues=issues,
     )

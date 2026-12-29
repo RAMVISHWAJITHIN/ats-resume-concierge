@@ -160,7 +160,7 @@ function landing(): string {
 
 function optimizePage(): string {
   const geminiNote = state.meta?.gemini_configured
-    ? "Gemini is configured on the server. Resume text is sent to Google Gemini for tailoring."
+    ? `Gemini is configured on the server (${state.meta.gemini_model || "default model"}). Resume text is sent to Google Gemini for tailoring.`
     : "Gemini is not configured. The app can still parse, score, and apply evidence-preserving wording improvements.";
   return `
     <section class="page">
@@ -226,7 +226,11 @@ function renderResult(): string {
       </article>`,
     )
     .join("");
+  const notice = result.llm_notice
+    ? `<p class="muted" role="status">${escapeHtml(result.llm_notice)}</p>`
+    : "";
   return `
+    ${notice}
     <section class="grid-2" style="margin-top:24px">
       <article class="card">
         <p class="muted">Original estimate</p>
@@ -318,7 +322,7 @@ function pageContent(): string {
     case "/docs":
       return `<section class="page"><h1>Documentation</h1><p>See the repository README and <code>docs/</code> folder for setup, API, architecture, and deployment.</p><p>Health check: <code>/api/health</code>. OpenAPI: <code>/api/docs</code>.</p></section>`;
     case "/privacy":
-      return `<section class="page"><h1>Privacy policy</h1><p>No accounts are created. Resumes are not stored permanently by default. Optional history stays in your browser IndexedDB and can be deleted.</p><p>When Gemini is configured, resume and job description text is sent to Google Gemini for processing. API keys never reach the browser.</p><p>Temporary files, if used, are cleaned up automatically.</p></section>`;
+      return `<section class="page"><h1>Privacy policy</h1><p>No accounts are created. Resumes are not stored permanently by default. Optional history stays in your browser IndexedDB and can be deleted.</p><p>When Gemini is configured, resume and job description text is sent to Google Gemini for processing. Email addresses and phone numbers are removed before that request and restored on the rendered resume. API keys never reach the browser.</p><p>Temporary files, if used, are cleaned up automatically.</p></section>`;
     case "/contributing":
       return `<section class="page"><h1>Contributing</h1><p>Read CONTRIBUTING.md in the repository. Please do not submit real candidate resumes in issues.</p></section>`;
     case "/security":
@@ -358,8 +362,21 @@ async function runOptimize(): Promise<void> {
     const jd = await parseJd(jdFile, jdText);
     state.jd = jd.text;
     const started = await startOptimize(state.resume, state.jd, templateId);
+    let delay = 1000;
     for (;;) {
-      const job = await pollJob(started.job_id);
+      let job: any;
+      try {
+        job = await pollJob(started.job_id);
+      } catch (error) {
+        if (error instanceof Error && (error as Error & { transient?: boolean }).transient) {
+          state.progressMessage = "Still working. Checking again shortly.";
+          render();
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          delay = Math.min(3000, delay + 500);
+          continue;
+        }
+        throw error;
+      }
       state.progress = job.percent;
       state.progressMessage = job.message;
       render();
@@ -374,7 +391,8 @@ async function runOptimize(): Promise<void> {
         break;
       }
       if (job.status === "failed") throw new Error(job.error || job.message);
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(3000, delay + 500);
     }
   } catch (error) {
     state.error = error instanceof Error ? error.message : "Something went wrong.";
@@ -429,9 +447,10 @@ function bind(): void {
     await refreshHistory();
   });
 
-  const show = (data: unknown) => {
+  const show = (data: any) => {
     const output = document.getElementById("tool-output");
-    if (output) output.innerHTML = `<pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+    const notice = data?.llm_notice ? `<p class="muted" role="status">${escapeHtml(String(data.llm_notice))}</p>` : "";
+    if (output) output.innerHTML = `${notice}<pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
   };
   const fail = (error: unknown) => {
     const target = document.getElementById("tool-error");

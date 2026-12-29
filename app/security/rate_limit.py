@@ -14,6 +14,7 @@ from app.config import get_settings
 class RateLimiter:
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._poll_hits: dict[str, deque[float]] = defaultdict(deque)
         self._ai_hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = Lock()
 
@@ -29,11 +30,21 @@ class RateLimiter:
         while bucket and now - bucket[0] > window:
             bucket.popleft()
 
-    def check(self, request: Request, *, ai: bool = False) -> None:
+    def check(self, request: Request, *, ai: bool = False, poll: bool = False) -> None:
         settings = get_settings()
         ip = self._client_ip(request)
         now = time.time()
         with self._lock:
+            if poll:
+                polls = self._poll_hits[ip]
+                self._prune(polls, 60, now)
+                if len(polls) >= settings.rate_limit_poll_per_minute:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Too many status checks. Please wait a moment and try again.",
+                    )
+                polls.append(now)
+                return
             minute = self._hits[ip]
             self._prune(minute, 60, now)
             if len(minute) >= settings.rate_limit_per_minute:
@@ -55,6 +66,7 @@ class RateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._poll_hits.clear()
             self._ai_hits.clear()
 
 

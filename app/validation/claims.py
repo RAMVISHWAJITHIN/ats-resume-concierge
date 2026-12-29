@@ -11,6 +11,8 @@ METRIC_RE = re.compile(
     re.I,
 )
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+LIST_MARKER_RE = re.compile(r"(?m)^\s*\d+[.)]\s+")
+PLACEHOLDER_RE = re.compile(r"\[optional:[^\]]*\]", re.I)
 
 
 def _source_blob(resume: ResumeDocument) -> str:
@@ -23,12 +25,42 @@ def extract_metrics(text: str) -> set[str]:
 
 def extract_numbers(text: str) -> set[str]:
     values = set()
-    for match in re.finditer(r"\b\d+(?:\.\d+)?\b", text):
+    cleaned = LIST_MARKER_RE.sub("", text)
+    for match in re.finditer(r"\b\d+(?:\.\d+)?\b", cleaned):
         token = match.group(0)
         if YEAR_RE.fullmatch(token):
             continue
         values.add(token)
     return values
+
+
+def strip_placeholders(text: str) -> str:
+    cleaned = PLACEHOLDER_RE.sub("", text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def validate_chat_answer(source: ResumeDocument, answer: str) -> list[ClaimIssue]:
+    """Chat may use numbered lists. Only block claims that invent candidate facts."""
+    issues = []
+    source_text = _source_blob(source)
+    for metric in sorted(extract_metrics(answer) - extract_metrics(source.raw_text)):
+        issues.append(
+            ClaimIssue(
+                claim=metric,
+                reason="This metric does not appear in the original resume.",
+                severity="block",
+            )
+        )
+    for marker in ["increased revenue", "reduced latency by", "led a team of"]:
+        if marker in answer.lower() and marker not in source_text:
+            issues.append(
+                ClaimIssue(
+                    claim=marker,
+                    reason="This achievement language is not supported by the original resume.",
+                    severity="block",
+                )
+            )
+    return issues
 
 
 def validate_claims(source: ResumeDocument, generated_text: str) -> list[ClaimIssue]:

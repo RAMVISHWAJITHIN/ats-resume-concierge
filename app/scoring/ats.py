@@ -7,8 +7,22 @@ from collections import Counter
 
 from app.analysis.jd_analyzer import analyze_job_description
 from app.config import get_settings
-from app.parsing.resume_parser import parse_resume_text
+from app.parsing.resume_parser import parse_resume_text, resume_to_markdown
 from app.schemas import AtsScore, JobDescription, ResumeDocument, ScoreBreakdown
+from app.security.guard import evidence_without_injection
+
+BACHELOR_MARKERS = [
+    "bachelor",
+    "b.tech",
+    "btech",
+    "b.e",
+    "b.e.",
+    "b.s",
+    "bs ",
+    "bsc",
+    "b.sc",
+    "b.a",
+]
 
 VAGUE_PHRASES = [
     "hardworking",
@@ -68,7 +82,7 @@ def _evidence_blob(resume: ResumeDocument | None, resume_text: str) -> str:
         parts.extend([project.name, project.description, *project.bullets, *project.technologies])
     for edu in resume.education:
         parts.extend([edu.school, edu.credential, edu.field or "", edu.details])
-    return _normalize(" ".join(parts) + " " + resume_text)
+    return _normalize(evidence_without_injection(" ".join(parts) + " " + resume_text))
 
 
 def _coverage(terms: list[str], evidence: str) -> tuple[float, list[str], list[str]]:
@@ -140,8 +154,19 @@ def _education_score(resume: ResumeDocument, jd: JobDescription) -> float:
         )
     )
     hits = 0
+    resume_has_bachelor = any(marker in blob for marker in BACHELOR_MARKERS)
     for req in edu_reqs:
-        tokens = list(re.findall(r"[a-z]{3,}", req.text.lower()))
+        req_text = req.text.lower()
+        if "bachelor" in req_text and resume_has_bachelor:
+            field_tokens = [
+                tok
+                for tok in re.findall(r"[a-z]{4,}", req_text)
+                if tok not in {"bachelor", "degree", "related", "field", "science"}
+            ]
+            if not field_tokens or any(tok in blob for tok in field_tokens) or "computer" in blob:
+                hits += 1
+                continue
+        tokens = list(re.findall(r"[a-z]{3,}", req_text))
         if any(tok in blob for tok in tokens):
             hits += 1
     return round(100.0 * hits / len(edu_reqs), 2)
@@ -201,7 +226,9 @@ def score_resume(
     parsed_resume = resume or parse_resume_text(resume_text)
     parsed_jd = jd or analyze_job_description(jd_text)
     evidence_source = source_resume or parsed_resume
-    evidence = _evidence_blob(evidence_source, evidence_source.raw_text or resume_text)
+    canonical = resume_to_markdown(parsed_resume)
+    evidence = _evidence_blob(evidence_source, evidence_source.raw_text or canonical)
+    resume_text = canonical
 
     required_terms = [r.text for r in parsed_jd.requirements if r.category == "mandatory" and r.stated]
     preferred_terms = [r.text for r in parsed_jd.requirements if r.category == "preferred" and r.stated]

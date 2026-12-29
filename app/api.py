@@ -19,7 +19,7 @@ from app.analysis.jd_analyzer import analyze_job_description
 from app.config import get_settings
 from app.features.career import (
     analyze_resume_only,
-    enhance_bullets,
+    enhance_bullets_with_model,
     generate_cover_letter,
     generate_summary,
     interview_prep,
@@ -45,10 +45,11 @@ from app.pipeline.orchestrator import (
     parse_text_document,
 )
 from app.pipeline.tempfiles import cleanup_temp, temp_file_count
-from app.providers.base import ProviderNotConfigured
-from app.providers.gemini import get_provider
+from app.providers.base import ModelUnavailable, ProviderNotConfigured
+from app.providers.gemini import UNAVAILABLE_NOTICE, get_provider
 from app.schemas import ResumeDocument
 from app.scoring.ats import score_resume
+from app.security.guard import FRIENDLY_REJECTION, guard_resume, guard_text
 from app.security.rate_limit import limiter
 from app.security.uploads import UploadError
 
@@ -122,9 +123,29 @@ def _provider_or_none():
         return None
 
 
+async def _feature_with_fallback(provider, llm_call, fallback_call) -> dict[str, Any]:
+    if provider is None:
+        return await fallback_call()
+    try:
+        result = await llm_call(provider)
+        notice = getattr(provider, "last_notice", None)
+        if notice:
+            result["llm_notice"] = notice
+        return result
+    except ModelUnavailable as exc:
+        logger.warning(
+            "Gemini model unavailable: status=%s model=%s",
+            exc.status,
+            exc.model,
+        )
+        result = await fallback_call()
+        result["llm_notice"] = UNAVAILABLE_NOTICE
+        return result
+
+
 def _resume_from_payload(resume_text: str | None, resume: dict[str, Any] | None) -> ResumeDocument:
     if resume:
-        return ResumeDocument.model_validate(resume)
+        return guard_resume(ResumeDocument.model_validate(resume))
     if resume_text:
         return parse_text_document(resume_text)
     raise HTTPException(status_code=400, detail="Provide resume text or a parsed resume.")
@@ -139,15 +160,23 @@ def create_app() -> FastAPI:
         docs_url="/api/docs",
         redoc_url=None,
     )
-    origins = settings.cors_origin_list or ["http://localhost:8000"]
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=origins,
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type"],
-    )
+    origins = settings.cors_origin_list
+    if not origins and not settings.cors_origin_regex.strip():
+        origins = ["http://localhost:8000"]
+    cors_kwargs: dict[str, Any] = {
+        "allow_origins": origins,
+        "allow_credentials": False,
+        "allow_methods": ["GET", "POST", "OPTIONS"],
+        "allow_headers": ["Content-Type"],
+    }
+    if settings.cors_origin_regex.strip():
+        cors_kwargs["allow_origin_regex"] = settings.cors_origin_regex.strip()
+    app.add_middleware(CORSMiddleware, **cors_kwargs)
     app.add_middleware(SecurityHeadersMiddleware)
+
+    @app.exception_handler(PermissionError)
+    async def permission_error_handler(request: Request, exc: PermissionError) -> JSONResponse:
+        return JSONResponse({"detail": FRIENDLY_REJECTION}, status_code=400)
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -156,6 +185,7 @@ def create_app() -> FastAPI:
             "status": "ok",
             "service": "ats-resume-concierge",
             "gemini_configured": settings.gemini_configured,
+            "gemini_model": settings.model,
             "ocr_available": __import__("app.parsing.extract", fromlist=["ocr_available"]).ocr_available(),
             "temp_files": temp_file_count(),
         }
@@ -167,6 +197,8 @@ def create_app() -> FastAPI:
             "tagline": "Your next opportunity starts with a better resume.",
             "mission": "Making professional, AI-powered resume assistance accessible to everyone.",
             "gemini_configured": settings.gemini_configured,
+            "gemini_model": settings.model,
+            "gemini_fallback_model": settings.gemini_fallback_model or None,
             "templates": list_templates(),
             "privacy": {
                 "accounts": False,
@@ -216,6 +248,7 @@ def create_app() -> FastAPI:
                 jd_text = text
             else:
                 raise HTTPException(status_code=400, detail="Paste a job description or upload a document.")
+            jd_text = guard_text(jd_text)
         except (UploadError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         analysis = analyze_job_description(jd_text)
@@ -224,15 +257,16 @@ def create_app() -> FastAPI:
     @app.post("/api/analyze")
     async def analyze(request: Request, payload: TextResumeIn) -> dict[str, Any]:
         limiter.check(request)
-        resume = parse_text_document(payload.text, payload.filename)
+        resume = parse_text_document(guard_text(payload.text), payload.filename)
         return analyze_resume_only(resume)
 
     @app.post("/api/score")
     async def score(request: Request, payload: OptimizeIn) -> dict[str, Any]:
         limiter.check(request)
         resume = _resume_from_payload(payload.resume_text, payload.resume)
+        jd_text = guard_text(payload.job_description)
         markdown = resume_to_markdown(resume)
-        result = score_resume(markdown, payload.job_description, resume=resume, source_resume=resume)
+        result = score_resume(markdown, jd_text, resume=resume, source_resume=resume)
         return result.model_dump()
 
     async def _run_optimize(job_id: str, resume: ResumeDocument, jd: str, template_id: str) -> None:
@@ -270,9 +304,10 @@ def create_app() -> FastAPI:
     async def optimize(request: Request, payload: OptimizeIn) -> dict[str, Any]:
         limiter.check(request, ai=True)
         resume = _resume_from_payload(payload.resume_text, payload.resume)
+        jd_text = guard_text(payload.job_description)
         job = jobs.create()
         task = asyncio.create_task(
-            _run_optimize(job.job_id, resume, payload.job_description, payload.template_id)
+            _run_optimize(job.job_id, resume, jd_text, payload.template_id)
         )
         _BACKGROUND_TASKS.add(task)
         task.add_done_callback(_BACKGROUND_TASKS.discard)
@@ -280,7 +315,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/jobs/{job_id}")
     async def job_status(request: Request, job_id: str) -> dict[str, Any]:
-        limiter.check(request)
+        limiter.check(request, poll=True)
         job = jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found or expired.")
@@ -289,50 +324,76 @@ def create_app() -> FastAPI:
     @app.post("/api/match")
     async def match(request: Request, payload: MatchIn) -> dict[str, Any]:
         limiter.check(request)
-        resume = parse_text_document(payload.resume_text)
-        return match_jobs(resume, payload.job_descriptions)
+        resume = parse_text_document(guard_text(payload.resume_text))
+        descriptions = [guard_text(item) for item in payload.job_descriptions]
+        return match_jobs(resume, descriptions)
 
     @app.post("/api/skills-gap")
     async def gap(request: Request, payload: OptimizeIn) -> dict[str, Any]:
         limiter.check(request)
         resume = _resume_from_payload(payload.resume_text, payload.resume)
-        return skills_gap(resume, payload.job_description)
+        return skills_gap(resume, guard_text(payload.job_description))
 
     @app.post("/api/enhance-bullets")
     async def bullets(request: Request, payload: TextResumeIn) -> dict[str, Any]:
         limiter.check(request)
-        resume = parse_text_document(payload.text, payload.filename)
-        return enhance_bullets(resume)
+        resume = parse_text_document(guard_text(payload.text), payload.filename)
+        return await _feature_with_fallback(
+            _provider_or_none(),
+            lambda provider: enhance_bullets_with_model(resume, provider),
+            lambda: enhance_bullets_with_model(resume, None),
+        )
 
     @app.post("/api/summary")
     async def summary(request: Request, payload: TextResumeIn) -> dict[str, Any]:
         limiter.check(request, ai=True)
-        resume = parse_text_document(payload.text, payload.filename)
-        return await generate_summary(resume, _provider_or_none())
+        resume = parse_text_document(guard_text(payload.text), payload.filename)
+        return await _feature_with_fallback(
+            _provider_or_none(),
+            lambda provider: generate_summary(resume, provider),
+            lambda: generate_summary(resume, None),
+        )
 
     @app.post("/api/cover-letter")
     async def cover(request: Request, payload: OptimizeIn) -> dict[str, Any]:
         limiter.check(request, ai=True)
         resume = _resume_from_payload(payload.resume_text, payload.resume)
-        return await generate_cover_letter(resume, payload.job_description, _provider_or_none())
+        return await _feature_with_fallback(
+            _provider_or_none(),
+            lambda provider: generate_cover_letter(resume, payload.job_description, provider),
+            lambda: generate_cover_letter(resume, payload.job_description, None),
+        )
 
     @app.post("/api/interview")
     async def interview(request: Request, payload: OptimizeIn) -> dict[str, Any]:
         limiter.check(request, ai=True)
         resume = _resume_from_payload(payload.resume_text, payload.resume)
-        return await interview_prep(resume, payload.job_description, _provider_or_none())
+        return await _feature_with_fallback(
+            _provider_or_none(),
+            lambda provider: interview_prep(resume, payload.job_description, provider),
+            lambda: interview_prep(resume, payload.job_description, None),
+        )
 
     @app.post("/api/linkedin")
     async def linkedin(request: Request, payload: TextResumeIn) -> dict[str, Any]:
         limiter.check(request, ai=True)
-        resume = parse_text_document(payload.text, payload.filename)
-        return await linkedin_optimize(resume, _provider_or_none())
+        resume = parse_text_document(guard_text(payload.text), payload.filename)
+        return await _feature_with_fallback(
+            _provider_or_none(),
+            lambda provider: linkedin_optimize(resume, provider),
+            lambda: linkedin_optimize(resume, None),
+        )
 
     @app.post("/api/chat")
     async def chat(request: Request, payload: ChatIn) -> dict[str, Any]:
         limiter.check(request, ai=True)
-        resume = parse_text_document(payload.resume_text)
-        return await resume_chat(resume, payload.question, _provider_or_none())
+        resume = parse_text_document(guard_text(payload.resume_text))
+        question = guard_text(payload.question)
+        return await _feature_with_fallback(
+            _provider_or_none(),
+            lambda provider: resume_chat(resume, question, provider),
+            lambda: resume_chat(resume, question, None),
+        )
 
     @app.post("/api/export")
     async def export(request: Request, payload: ExportIn) -> Response:

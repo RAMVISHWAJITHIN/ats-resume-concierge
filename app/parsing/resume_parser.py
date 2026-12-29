@@ -241,11 +241,14 @@ def _parse_education(block: str) -> list[EducationItem]:
         if not lines:
             continue
         dates = DATE_RE.search(raw)
+        date_text = dates.group(0) if dates else None
+        credential = DATE_RE.sub("", lines[0]).strip(" |,-")
+        school = DATE_RE.sub("", lines[-1]).strip(" |,-") if len(lines) > 1 else ""
         items.append(
             EducationItem(
-                school=lines[-1] if len(lines) > 1 else "",
-                credential=lines[0],
-                dates=dates.group(0) if dates else None,
+                school=school,
+                credential=credential or lines[0],
+                dates=date_text,
                 details=" ".join(lines[1:]),
             )
         )

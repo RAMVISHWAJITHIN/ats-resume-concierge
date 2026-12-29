@@ -14,23 +14,46 @@ Vercel can host a static frontend, but the Python ADK/FastAPI backend needs a lo
 Copy `.env.example`. Required for AI tailoring:
 
 - `GOOGLE_API_KEY`: Gemini API key from https://aistudio.google.com/apikey
-- `GEMINI_MODEL`: default `gemini-2.5-flash`
+- `GEMINI_MODEL`: default `gemini-3.5-flash-lite` (override if needed)
+- `GEMINI_FALLBACK_MODEL`: optional second model used when the primary model returns 404 or 503
 
 No database, Redis, or object storage is required.
+
+If the configured model is unavailable and no fallback succeeds, the app keeps working with evidence-preserving deterministic rewriting and shows a clear notice. It does not invent resume content.
 
 ## Docker
 
 ```bash
 docker build -t ats-resume-concierge .
-docker run --rm -p 8000:8000 -e GOOGLE_API_KEY=... -e ENVIRONMENT=production ats-resume-concierge
+docker run --rm -p 8000:8000 -e PORT=8000 -e GOOGLE_API_KEY=... -e ENVIRONMENT=production ats-resume-concierge
 ```
+
+The container listens on `$PORT` (Render sets this automatically) and serves both `/api/health` and the built frontend.
+
+## Render (click by click)
+
+1. Push this repository to GitHub, including `render.yaml` and `Dockerfile`.
+2. Open [https://dashboard.render.com](https://dashboard.render.com) and sign in.
+3. Click **New** → **Blueprint**.
+4. Connect the GitHub account that can read `RAMVISHWAJITHIN/ats-resume-concierge` if asked.
+5. Select the `ats-resume-concierge` repository.
+6. Confirm the Blueprint file is `render.yaml`.
+7. When Render asks for `GOOGLE_API_KEY`, paste the Gemini API key from Google AI Studio. Do not put the key in git.
+8. Leave `GEMINI_MODEL` as `gemini-3.5-flash-lite` unless you intentionally want another model.
+9. Click **Apply** / **Create** to start the first deploy.
+10. Wait until the service status is **Live**. The health check path is `/api/health`.
+11. Open the service URL. It looks like `https://ats-resume-concierge.onrender.com` (Render may add a suffix if that name is taken).
+12. If the live URL is not exactly `https://ats-resume-concierge.onrender.com`, open the service **Environment** page and set `CORS_ORIGINS` to the exact `https://…onrender.com` URL, then save. The app also allows `RENDER_EXTERNAL_URL` and `*.onrender.com` automatically.
+13. Visit `/api/health` and confirm `"status":"ok"`. Then open the site root and run one resume optimization.
+
+Free Render services sleep after idle time. The first request after sleep can take about a minute.
 
 ## Health and rollback
 
 - Health: `GET /api/health`
-- Roll back by redeploying the previous image tag
+- Roll back by redeploying the previous image tag, or in Render use **Manual Deploy** → **Deploy previous commit**
 - Jobs are in-memory; a restart drops in-flight jobs, which is acceptable because resumes are not stored
 
 ## Logging
 
-Logs include event names, timings, and character counts. They must not include resume or job description contents.
+Logs include event names, timings, model ids, and character counts. They must not include resume contents, job description contents, or API keys.

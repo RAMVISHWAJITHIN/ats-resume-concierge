@@ -6,19 +6,21 @@ from typing import Any
 
 from app.analysis.jd_analyzer import analyze_job_description
 from app.parsing.resume_parser import resume_to_markdown
-from app.pipeline.tailor import deterministic_tailor
+from app.pipeline.tailor import apply_model_tailor, deterministic_tailor
 from app.prompts import (
     CHAT_SYSTEM,
     COVER_LETTER_SYSTEM,
     INTERVIEW_SYSTEM,
     LINKEDIN_SYSTEM,
     SUMMARY_SYSTEM,
+    TAILOR_SYSTEM,
 )
 from app.providers.base import LLMProvider
 from app.schemas import ResumeDocument
 from app.scoring.ats import VAGUE_PHRASES, score_resume
 from app.security.injection import wrap_untrusted
-from app.validation.claims import validate_claims
+from app.security.pii import strip_contact_for_model
+from app.validation.claims import validate_chat_answer, validate_claims
 
 
 def analyze_resume_only(resume: ResumeDocument) -> dict[str, Any]:
@@ -100,6 +102,26 @@ def enhance_bullets(resume: ResumeDocument) -> dict[str, Any]:
         "changes": [change.model_dump() for change in tailored.changes],
         "follow_up_questions": tailored.follow_up_questions,
         "validation_issues": [issue.model_dump() for issue in tailored.validation_issues],
+        "llm_used": False,
+    }
+
+
+async def enhance_bullets_with_model(resume: ResumeDocument, provider: LLMProvider | None) -> dict[str, Any]:
+    if provider is None:
+        return enhance_bullets(resume)
+    payload = await provider.generate_json(
+        system=TAILOR_SYSTEM,
+        user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text))
+        + "\nRewrite bullets only. Return JSON with experience and projects bullets.",
+        schema_name="enhance_bullets",
+    )
+    tailored = apply_model_tailor(resume, payload)
+    return {
+        "markdown": tailored.markdown,
+        "changes": [change.model_dump() for change in tailored.changes],
+        "follow_up_questions": tailored.follow_up_questions,
+        "validation_issues": [issue.model_dump() for issue in tailored.validation_issues],
+        "llm_used": True,
     }
 
 
@@ -113,7 +135,7 @@ async def generate_summary(resume: ResumeDocument, provider: LLMProvider | None)
         return {"summary": summary, "llm_used": False, "evidence": [resume.summary or role]}
     payload = await provider.generate_json(
         system=SUMMARY_SYSTEM,
-        user=wrap_untrusted("resume", resume.raw_text) + "\nReturn JSON: {summary, evidence}.",
+        user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)) + "\nReturn JSON: {summary, evidence}.",
         schema_name="summary",
     )
     summary = str(payload.get("summary") or resume.summary)
@@ -144,7 +166,7 @@ async def generate_cover_letter(
         system=COVER_LETTER_SYSTEM,
         user="\n\n".join(
             [
-                wrap_untrusted("resume", resume.raw_text),
+                wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
                 wrap_untrusted("job_description", jd_text),
                 "Return JSON: {cover_letter}.",
             ]
@@ -198,7 +220,7 @@ async def interview_prep(
         system=INTERVIEW_SYSTEM,
         user="\n\n".join(
             [
-                wrap_untrusted("resume", resume.raw_text),
+                wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)),
                 wrap_untrusted("job_description", jd_text),
                 "Return JSON: {technical, behavioral, project, role, frameworks}.",
             ]
@@ -215,7 +237,8 @@ async def linkedin_optimize(resume: ResumeDocument, provider: LLMProvider | None
         return {"headline": headline, "about": about, "llm_used": False}
     payload = await provider.generate_json(
         system=LINKEDIN_SYSTEM,
-        user=wrap_untrusted("resume", resume.raw_text) + "\nReturn JSON: {headline, about, experience_bullets}.",
+        user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text))
+        + "\nReturn JSON: {headline, about, experience_bullets}.",
         schema_name="linkedin",
     )
     blob = " ".join(str(payload.get(key, "")) for key in ["headline", "about"])
@@ -248,9 +271,9 @@ async def resume_chat(
         return {"answer": answer, "llm_used": False}
     text = await provider.generate_text(
         system=CHAT_SYSTEM,
-        user=wrap_untrusted("resume", resume.raw_text) + "\n\nQuestion:\n" + question,
+        user=wrap_untrusted("resume", strip_contact_for_model(resume.raw_text)) + "\n\nQuestion:\n" + question,
     )
-    issues = validate_claims(resume, text)
+    issues = validate_chat_answer(resume, text)
     if any(issue.severity == "block" for issue in issues):
         text = "I can only answer from evidence on the uploaded resume. Please rephrase using details that appear there."
     return {"answer": text, "llm_used": True, "validation_issues": [i.model_dump() for i in issues]}

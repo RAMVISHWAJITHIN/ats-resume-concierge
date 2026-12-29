@@ -20,7 +20,8 @@ class AgentConfig(BaseSettings):
 
     # Gemini
     google_api_key: str = Field(default="", alias="GOOGLE_API_KEY")
-    model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    model: str = Field(default="gemini-3.5-flash-lite", alias="GEMINI_MODEL")
+    gemini_fallback_model: str = Field(default="", alias="GEMINI_FALLBACK_MODEL")
     gemini_timeout_seconds: float = Field(default=60.0, alias="GEMINI_TIMEOUT_SECONDS")
     gemini_max_retries: int = Field(default=3, alias="GEMINI_MAX_RETRIES")
 
@@ -29,6 +30,8 @@ class AgentConfig(BaseSettings):
     prompt_version: str = Field(default="2026-12-29.1", alias="PROMPT_VERSION")
     public_base_url: str = Field(default="", alias="PUBLIC_BASE_URL")
     cors_origins: str = Field(default="", alias="CORS_ORIGINS")
+    cors_origin_regex: str = Field(default="", alias="CORS_ORIGIN_REGEX")
+    render_external_url: str = Field(default="", alias="RENDER_EXTERNAL_URL")
     environment: str = Field(default="development", alias="ENVIRONMENT")
 
     # Limits
@@ -42,6 +45,7 @@ class AgentConfig(BaseSettings):
 
     # Rate limits (per IP)
     rate_limit_per_minute: int = Field(default=20, alias="RATE_LIMIT_PER_MINUTE")
+    rate_limit_poll_per_minute: int = Field(default=120, alias="RATE_LIMIT_POLL_PER_MINUTE")
     rate_limit_ai_per_hour: int = Field(default=12, alias="RATE_LIMIT_AI_PER_HOUR")
 
     # Security
@@ -72,9 +76,12 @@ class AgentConfig(BaseSettings):
                 "http://localhost:8000",
                 "http://127.0.0.1:8000",
             ]
+        origins: list[str] = []
         if self.public_base_url:
-            return [self.public_base_url.rstrip("/")]
-        return []
+            origins.append(self.public_base_url.rstrip("/"))
+        if self.render_external_url:
+            origins.append(self.render_external_url.rstrip("/"))
+        return list(dict.fromkeys(origins))
 
     def ats_weights(self) -> dict[str, float]:
         weights = {

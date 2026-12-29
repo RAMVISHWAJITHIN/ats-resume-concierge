@@ -11,7 +11,10 @@ from app.agent import root_agent
 pytestmark = pytest.mark.live
 
 
-@pytest.mark.skipif(not os.getenv("GOOGLE_API_KEY"), reason="GOOGLE_API_KEY is not configured")
+@pytest.mark.skipif(
+    os.getenv("RUN_LIVE_TESTS") != "1" or not os.getenv("GOOGLE_API_KEY"),
+    reason="Live tests require RUN_LIVE_TESTS=1 and GOOGLE_API_KEY",
+)
 def test_agent_stream() -> None:
     session_service = InMemorySessionService()
     session = session_service.create_session_sync(user_id="test_user", app_name="test")
