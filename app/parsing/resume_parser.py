@@ -134,6 +134,37 @@ def _split_skills(block: str) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(technical)), list(dict.fromkeys(soft))
 
 
+_TITLE_HINTS = {
+    "intern",
+    "engineer",
+    "developer",
+    "manager",
+    "analyst",
+    "designer",
+    "consultant",
+    "specialist",
+    "lead",
+    "director",
+    "coordinator",
+}
+
+
+def _strip_trailing_location(value: str) -> str:
+    match = re.search(
+        r"^(.*\S)\s+((?:[A-Z][\w.-]+\s+)?[A-Z][\w.-]+),\s*([A-Z]{2}|[A-Z][\w.-]+)$",
+        value.strip(),
+    )
+    if not match:
+        return value.strip()
+    head, city, _region = match.group(1), match.group(2), match.group(3)
+    city_parts = city.split()
+    if city_parts[0].lower() in _TITLE_HINTS and len(city_parts) > 1:
+        return f"{head} {' '.join(city_parts[:-1])}".strip(" -|,")
+    if city_parts[0].lower() in _TITLE_HINTS:
+        return value.strip()
+    return head.strip(" -|,")
+
+
 def _parse_experience(block: str) -> list[ExperienceItem]:
     if not block.strip():
         return []
@@ -186,6 +217,13 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
         elif "," in header and not DATE_RE.search(header):
             parts = [p.strip() for p in header.split(",", 1)]
             title, employer = parts[0], parts[1]
+        if not employer and DATE_RE.search(header) and body_lines:
+            candidate = body_lines[0]
+            date_only = bool(DATE_RE.search(candidate)) and not DATE_RE.sub("", candidate).strip(" -|,")
+            if not date_only:
+                employer = DATE_RE.sub("", header).strip(" -|,")
+                title = _strip_trailing_location(candidate)
+                body_lines = body_lines[1:]
         items.append(
             ExperienceItem(
                 title=DATE_RE.sub("", title).strip(" -|,"),

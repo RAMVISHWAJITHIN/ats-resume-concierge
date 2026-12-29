@@ -129,6 +129,24 @@ class GroqProvider:
                 except Exception as exc:
                     last_error = exc
                     status = classify_model_error(exc)
+                    http_status = (
+                        status_code_of(exc)
+                        or getattr(getattr(exc, "response", None), "status_code", None)
+                    )
+                    if http_status in {401, 403}:
+                        logger.warning(
+                            json.dumps(
+                                {
+                                    "event": "groq auth error",
+                                    "provider": self.name,
+                                    "model": self.model,
+                                    "status": http_status,
+                                    "attempt": attempt,
+                                }
+                            )
+                        )
+                        record_ai_error("AUTH")
+                        raise ModelUnavailable(UNAVAILABLE_NOTICE, status="AUTH", model=self.model) from exc
                     logger.warning(
                         json.dumps(
                             {
@@ -136,11 +154,7 @@ class GroqProvider:
                                 "provider": self.name,
                                 "model": self.model,
                                 "attempt": attempt,
-                                "status": (
-                                    status_code_of(exc)
-                                    or getattr(getattr(exc, "response", None), "status_code", None)
-                                    or status
-                                ),
+                                "status": http_status or status,
                                 "error_class": status or type(exc).__name__,
                             }
                         )

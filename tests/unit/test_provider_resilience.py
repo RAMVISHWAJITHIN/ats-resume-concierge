@@ -188,6 +188,55 @@ def test_exported_pdf_keeps_header_line_breaks() -> None:
     assert "Ananya RaoHyderabad" not in parsed.raw_text
 
 
+def test_exported_pdf_keeps_employer_and_title() -> None:
+    from app.schemas import ExperienceItem
+
+    resume = SAMPLE_RESUME.model_copy(deep=True)
+    resume.experience = [
+        ExperienceItem(
+            title="Software Development Intern",
+            employer="Deccan Web Labs",
+            location="Hyderabad, India",
+            start="Jan 2024",
+            end="Jun 2024",
+            bullets=["Built internal dashboards with Python."],
+        )
+    ]
+    parsed = parse_resume_bytes("resume.pdf", generate_pdf(resume), "application/pdf")
+    assert parsed.experience[0].employer == "Deccan Web Labs"
+    assert parsed.experience[0].title == "Software Development Intern"
+
+
+@pytest.mark.asyncio
+async def test_groq_auth_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key-not-real")
+    get_settings.cache_clear()
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(401, json={"error": "invalid api key"})
+
+    groq = GroqProvider(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    with pytest.raises(Exception) as exc:
+        await groq.generate_json(system="s", user="u", schema_name="summary")
+    assert calls["count"] == 1
+    assert "unavailable" in str(exc.value).lower() or getattr(exc.value, "status", "") == "AUTH"
+
+
+@pytest.mark.asyncio
+async def test_deterministic_cover_letter_uses_resume_items() -> None:
+    from app.features.career import generate_cover_letter
+
+    resume = parse_resume_text(EXPERIENCED)
+    result = await generate_cover_letter(resume, JD_BACKEND, None)
+    letter = result["cover_letter"]
+    assert "I did the work listed on my resume" not in letter
+    assert "Northwind" in letter
+    assert "FastAPI" in letter
+    assert result["llm_used"] is False
+
+
 def test_project_bullet_does_not_repeat_description() -> None:
     resume = SAMPLE_RESUME.model_copy(deep=True)
     resume.projects = [

@@ -78,6 +78,7 @@ const state = {
   recipientName: "",
   recipientTitle: "",
   recipientCompany: "",
+  lastAiActionByPage: {} as Record<string, string>,
 };
 
 function persistResume(): void {
@@ -745,6 +746,7 @@ async function runOptimize(): Promise<void> {
   const jdFile = (document.getElementById("jd-file") as HTMLInputElement | null)?.files?.[0] || null;
   const jdText = state.jd;
   const templateId = state.templateId;
+  state.lastAiActionByPage["/optimize"] = "optimize";
   state.error = "";
   state.busy = true;
   state.progress = 5;
@@ -830,11 +832,12 @@ function bind(): void {
   });
   document.getElementById("tailor-btn")?.addEventListener("click", () => void runOptimize());
   document.getElementById("retry-ai")?.addEventListener("click", () => {
-    if (state.result) {
+    const route = currentRoute();
+    const action = state.lastAiActionByPage[route] || (route === "/optimize" ? "optimize" : state.toolKind);
+    if (action === "optimize" || route === "/optimize") {
       void runOptimize();
       return;
     }
-    document.getElementById("tool-retry")?.dispatchEvent(new Event("click"));
     const map: Record<string, string> = {
       interview: "run-interview",
       cover: "run-cover",
@@ -846,7 +849,7 @@ function bind(): void {
       chat: "run-chat",
       summary: "run-summary",
     };
-    document.getElementById(map[state.toolKind] || "")?.click();
+    document.getElementById(map[action] || "")?.click();
   });
   document.querySelectorAll<HTMLTextAreaElement>("#resume-text, #jd-text, #tool-resume, #tool-jd, #tool-jds").forEach((el) => {
     el.addEventListener("input", () => {
@@ -922,6 +925,7 @@ function bind(): void {
     if (state.toolBusy) return;
     captureForm();
     state.toolKind = kind;
+    state.lastAiActionByPage[currentRoute()] = kind;
     state.toolBusy = true;
     state.toolBusyLabel = label;
     state.toolError = "";

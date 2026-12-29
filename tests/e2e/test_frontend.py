@@ -439,3 +439,125 @@ def test_optimize_uploaded_inputs_persist_and_navigate_to_match(server: str, tmp
         page.get_by_role("heading", name="Job match analyzer").wait_for()
         assert "Keep this JD after optimize." in page.locator("#tool-jds").input_value()
         browser.close()
+
+
+def test_cover_letter_retry_does_not_rerun_optimize(server: str) -> None:
+    import json
+
+    from playwright.sync_api import sync_playwright
+
+    resume = (
+        "Alex Rivera\nalex.rivera@example.com\n\nSkills\nPython, FastAPI\n\n"
+        "Experience\nEngineer at Northwind\nJan 2021 - Present\n- Developed FastAPI services.\n"
+    )
+    jd = "Backend Engineer\nRequired: Python, FastAPI.\n"
+    score = {
+        "total": 72,
+        "qualification_total": 72,
+        "weights": {},
+        "subscores": {
+            "required_keywords": 70,
+            "technical_skills": 70,
+            "experience": 70,
+            "projects": 70,
+            "education": 70,
+            "formatting": 70,
+        },
+        "required_coverage": 70,
+        "preferred_coverage": 50,
+        "matched_required": ["Python"],
+        "missing_required": [],
+        "matched_preferred": [],
+        "missing_preferred": [],
+        "weak_bullets": [],
+        "vague_language": [],
+        "repeated_words": [],
+        "recommendations": [],
+        "disclaimer": "ATS scores are estimates.",
+    }
+    resume_payload = {"contact": {"name": "Alex Rivera"}, "raw_text": resume}
+    optimize_result = {
+        "original": {"resume": resume_payload, "markdown": resume, "score": score},
+        "optimized": {
+            "resume": resume_payload,
+            "markdown": resume,
+            "score": score,
+            "changes": [],
+            "follow_up_questions": [],
+        },
+        "llm_used": True,
+        "ai_provider": "gemini",
+        "template_id": "professional_classic",
+    }
+    cover_calls = {"count": 0}
+    optimize_calls = {"count": 0}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+
+        def handle_optimize(route):
+            optimize_calls["count"] += 1
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"job_id": "mock-job", "status": "queued"}),
+            )
+
+        def handle_cover(route):
+            cover_calls["count"] += 1
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "cover_letter": "Dear Hiring Manager,\n\nI am applying for Backend Engineer.",
+                        "paragraphs": ["I am applying for Backend Engineer."],
+                        "llm_used": False,
+                        "llm_notice": "The configured Gemini model is unavailable. Results use evidence-preserving wording from your resume, without Gemini rewriting.",
+                        "ai_provider": None,
+                    }
+                ),
+            )
+
+        page.route("**/api/optimize", handle_optimize)
+        page.route(
+            "**/api/jobs/**",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "job_id": "mock-job",
+                        "status": "completed",
+                        "percent": 100,
+                        "message": "Optimization complete",
+                        "result": optimize_result,
+                    }
+                ),
+            ),
+        )
+        page.route(
+            "**/api/preview",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"page_count": 1, "validation": {"passed": True, "issues": []}, "pdf_base64": ""}),
+            ),
+        )
+        page.route("**/api/cover-letter", handle_cover)
+        page.goto(server + "/optimize")
+        page.get_by_label("Or paste resume text").fill(resume)
+        page.get_by_label("Or paste job description").fill(jd)
+        page.get_by_role("button", name="Tailor My Resume").click()
+        page.get_by_text("Optimized estimate").wait_for(timeout=20000)
+        page.get_by_role("link", name="Cover letter").click()
+        page.get_by_role("heading", name="Cover letter generator").wait_for()
+        page.get_by_role("button", name="Generate cover letter").click()
+        page.get_by_role("button", name="Retry with AI").wait_for(timeout=10000)
+        page.get_by_role("button", name="Retry with AI").click()
+        page.locator("#tool-loading .loading-state").wait_for(timeout=5000)
+        page.get_by_role("button", name="Retry with AI").wait_for(timeout=10000)
+        assert cover_calls["count"] >= 2
+        assert optimize_calls["count"] == 1
+        browser.close()
