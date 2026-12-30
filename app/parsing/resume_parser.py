@@ -452,26 +452,75 @@ def _education_from_lines(lines: list[str]) -> EducationItem | None:
     )
 
 
+def _is_institution_line(line: str) -> bool:
+    if DEGREE_START_RE.search(line) or DATE_RE.search(line):
+        return False
+    if re.fullmatch(r".*(?:CGPA|GPA|%).*", line, re.I) and len(line.split()) <= 4:
+        return False
+    return bool(re.search(r"\b(?:university|college|school|institute|academy|board)\b", line, re.I))
+
+
 def _parse_education(block: str) -> list[EducationItem]:
     lines = [_strip_bullet_glyphs(line) for line in block.splitlines() if line.strip()]
     if not lines:
         return []
-    groups: list[list[str]] = []
-    current: list[str] = []
-    saw_degree = any(DEGREE_START_RE.search(line) for line in lines)
-    if saw_degree:
-        for line in lines:
-            if DEGREE_START_RE.search(line) and current:
-                groups.append(current)
-                current = [line]
-            else:
-                current.append(line)
-        if current:
-            groups.append(current)
-    else:
+    degree_indexes = [index for index, line in enumerate(lines) if DEGREE_START_RE.search(line)]
+    if not degree_indexes:
         groups = [[line.strip() for line in raw.splitlines() if line.strip()] for raw in re.split(r"\n\s*\n", block)]
+        items = [item for group in groups if (item := _education_from_lines(group))]
+        items.sort(key=lambda item: _degree_rank(f"{item.credential} {item.school}"), reverse=True)
+        return items
 
-    items = [item for group in groups if (item := _education_from_lines(group))]
+    institution_indexes = [index for index, line in enumerate(lines) if _is_institution_line(line)]
+    used_institutions: set[int] = set()
+    items: list[EducationItem] = []
+    for degree_index in degree_indexes:
+        degree_line = lines[degree_index]
+        nearest = None
+        nearest_distance = 10**6
+        for institution_index in institution_indexes:
+            if institution_index in used_institutions:
+                continue
+            distance = abs(institution_index - degree_index)
+            if distance < nearest_distance:
+                nearest = institution_index
+                nearest_distance = distance
+        school = ""
+        if nearest is not None and nearest_distance <= 2:
+            used_institutions.add(nearest)
+            school = DATE_RE.sub("", lines[nearest]).strip(" |,-")
+        dates = None
+        date_distance = 10**6
+        details: list[str] = []
+        score_distance = 10**6
+        for index, line in enumerate(lines):
+            distance = abs(index - degree_index)
+            if distance > 2:
+                continue
+            found = DATE_RE.search(line)
+            if found and distance < date_distance:
+                dates = found.group(0)
+                date_distance = distance
+            score = re.search(r"\b(?:CGPA|GPA)\b[:\s]*[0-9.]+|[0-9.]+\s*%|[0-9.]+\s*CGPA", line, re.I)
+            if score and distance < score_distance:
+                details = [score.group(0)]
+                score_distance = distance
+        credential = DATE_RE.sub("", degree_line).strip(" |,-")
+        score_in_credential = re.search(
+            r"\b(?:CGPA|GPA)\b[:\s]*[0-9.]+|[0-9.]+\s*%|[0-9.]+\s*CGPA",
+            credential,
+            re.I,
+        )
+        if score_in_credential:
+            credential = credential[: score_in_credential.start()].strip(" -|,")
+        items.append(
+            EducationItem(
+                school=school,
+                credential=credential or degree_line,
+                dates=dates,
+                details=" ".join(details),
+            )
+        )
     items.sort(key=lambda item: _degree_rank(f"{item.credential} {item.school}"), reverse=True)
     return items
 

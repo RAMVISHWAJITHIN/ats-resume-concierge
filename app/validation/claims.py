@@ -160,11 +160,16 @@ def _stem(token: str) -> str:
 
 
 def content_tokens(text: str) -> set[str]:
-    return {
-        _stem(token)
-        for token in re.findall(r"[a-z0-9+#.]+", text.lower())
-        if token not in STOPWORDS and len(token) > 2
-    }
+    tokens: set[str] = set()
+    for raw in re.findall(r"[a-z0-9+#.]+", text.lower()):
+        token = raw.strip(".")
+        if not token or token in STOPWORDS or len(token) <= 2:
+            continue
+        if "." in token or "+" in token or "#" in token:
+            tokens.add(token)
+        else:
+            tokens.add(_stem(token))
+    return tokens
 
 
 REWRITE_VERBS = {
