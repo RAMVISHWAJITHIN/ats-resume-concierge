@@ -91,9 +91,31 @@ TERM_VARIANTS = {
 }
 
 
+_SKILL_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+#.]*")
+
+
 def _contains_term(haystack: str, term: str) -> bool:
-    pattern = r"(?<![A-Za-z0-9])" + re.escape(term.lower()) + r"(?![A-Za-z0-9])"
+    pattern = r"(?<![A-Za-z0-9+#])" + re.escape(term.lower()) + r"(?![A-Za-z0-9+#])"
     return re.search(pattern, haystack) is not None
+
+
+def skill_mentioned(skill: str, text: str) -> bool:
+    """True when a skill or known alias appears as a whole token, not a substring."""
+    lowered = skill.lower().strip()
+    if not lowered or not text:
+        return False
+    haystack = text.lower()
+    tokens = {token.lower() for token in _SKILL_TOKEN_RE.findall(haystack)}
+    for alias in _alias_terms(lowered):
+        alias = alias.lower().strip()
+        if not alias:
+            continue
+        if " " in alias:
+            if _contains_term(haystack, alias):
+                return True
+        elif alias in tokens or _contains_term(haystack, alias):
+            return True
+    return False
 
 
 def _contains_requirement(haystack: str, term: str) -> bool:

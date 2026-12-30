@@ -174,7 +174,7 @@ def analyze_job_description(text: str) -> JobDescription:
         catalog.setdefault(alias, SKILL_CATALOG.get(canonical, "technical_skill"))
 
     for skill, kind in catalog.items():
-        pattern = r"(?<![A-Za-z0-9])" + re.escape(skill) + r"(?![A-Za-z0-9])"
+        pattern = r"(?<![A-Za-z0-9+#])" + re.escape(skill) + r"(?![A-Za-z0-9+#])"
         matches = list(re.finditer(pattern, lowered))
         if not matches:
             continue

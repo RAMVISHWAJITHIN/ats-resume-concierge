@@ -92,6 +92,7 @@ def _extract_pdf_columns(content: bytes) -> str:
                 key = round(float(word["top"]))
                 lines.setdefault(key, []).append(word)
             page_lines: list[str] = []
+            page_width = float(page.width)
             for key in sorted(lines):
                 row = sorted(lines[key], key=lambda item: float(item["x0"]))
                 if not row:
@@ -100,7 +101,8 @@ def _extract_pdf_columns(content: bytes) -> str:
                 clusters: list[list[dict[str, Any]]] = [[row[0]]]
                 for word in row[1:]:
                     gap = float(word["x0"]) - float(clusters[-1][-1]["x1"])
-                    if gap > 18:
+                    right_aligned = float(row[-1]["x1"]) >= page_width - 72
+                    if gap > 18 and right_aligned:
                         clusters.append([word])
                     else:
                         clusters[-1].append(word)

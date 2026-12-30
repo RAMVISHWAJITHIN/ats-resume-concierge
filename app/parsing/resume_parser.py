@@ -303,9 +303,17 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
             continue
         header = _strip_bullet_glyphs(chunk[0])
         location = None
-        if "|" in header and len(chunk) > 1 and DATE_RE.search(chunk[1]) and not DATE_RE.search(header):
+        next_line = _strip_bullet_glyphs(chunk[1]) if len(chunk) > 1 else ""
+        next_right = next_line.split("|", 1)[1].strip() if "|" in next_line else ""
+        two_column = bool(
+            "|" in header
+            and next_right
+            and DATE_RE.search(next_right)
+            and not DATE_RE.search(header)
+        )
+        if two_column:
             employer_part, location_part = (part.strip() for part in header.split("|", 1))
-            role_part = _strip_bullet_glyphs(chunk[1]).split("|", 1)[0].strip()
+            role_part = next_line.split("|", 1)[0].strip()
             header = f"{role_part} | {employer_part}"
             location = DATE_RE.sub("", location_part).strip(" |,-") or None
             chunk = [header, *chunk[2:]]
@@ -328,17 +336,26 @@ def _parse_experience(block: str) -> list[ExperienceItem]:
         elif "|" in header:
             parts = [p.strip() for p in header.split("|")]
             title, employer = parts[0], parts[1] if len(parts) > 1 else ""
-        elif "," in header and not DATE_RE.search(header) and not (
-            chunk[1:] and DATE_RE.search(chunk[1])
-        ):
-            parts = [p.strip() for p in header.split(",", 1)]
-            title, employer = parts[0], parts[1]
         elif "," in header and not DATE_RE.search(header):
-            employer = _strip_trailing_location(header)
-            location = header[len(employer) :].strip(" ,") or location
-            role_line = next((line for line in chunk[1:] if line.strip() and not DATE_RE.search(line) and not BULLET_RE.match(line)), "")
-            title = role_line
-            body_lines = [line for line in body_lines if line != role_line]
+            left, right = (part.strip() for part in header.split(",", 1))
+            left_is_title = any(re.search(rf"\b{re.escape(hint)}\b", left, re.I) for hint in _TITLE_HINTS)
+            date_line = next((line for line in chunk[1:] if DATE_RE.search(line)), "")
+            date_only = bool(date_line) and not DATE_RE.sub("", date_line).strip(" -|,")
+            role_line = next(
+                (
+                    line
+                    for line in chunk[1:]
+                    if line.strip() and not DATE_RE.search(line) and not BULLET_RE.match(line)
+                ),
+                "",
+            )
+            if not left_is_title and date_only and role_line:
+                employer = _strip_trailing_location(header)
+                location = header[len(employer) :].strip(" ,") or location
+                title = role_line
+                body_lines = [line for line in body_lines if line != role_line]
+            else:
+                title, employer = left, right
         if not employer and DATE_RE.search(header) and body_lines:
             candidate = body_lines[0]
             date_only = bool(DATE_RE.search(candidate)) and not DATE_RE.sub("", candidate).strip(" -|,")
@@ -521,9 +538,11 @@ def _parse_education(block: str) -> list[EducationItem]:
             continue
         if "|" in cleaned:
             left, right = (part.strip() for part in cleaned.split("|", 1))
-            cleaned = left
-            if DATE_RE.search(right) and not DATE_RE.search(left):
-                cleaned = f"{left} {right}"
+            keep_right = bool(
+                DATE_RE.search(right)
+                or re.search(r"\b(?:CGPA|GPA)\b|[0-9.]+\s*%|[0-9.]+\s*CGPA", right, re.I)
+            )
+            cleaned = f"{left} {right}" if keep_right else left
         lines.append(cleaned)
     if not lines:
         return []
@@ -601,6 +620,37 @@ def _lines_as_list(block: str) -> list[str]:
     return items
 
 
+_CONTACT_LABEL_RE = re.compile(
+    r"(?i)\b(email|e-mail|github|mobile|phone|webpage|website|linkedin)\s*:"
+)
+_TITLE_FRAGMENT_RE = re.compile(
+    r"^(?:(?:senior|junior|lead|staff|principal|software|frontend|backend|full[- ]stack|web|data)\s+)*"
+    r"(?:engineer|developer|intern|manager|analyst|designer|consultant|specialist)s?$",
+    re.I,
+)
+
+
+def _preamble_summary(preamble: str, contact: ContactInfo) -> str:
+    kept: list[str] = []
+    for raw in preamble.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        left = line.split("|", 1)[0].strip()
+        if contact.name and left.lower() == contact.name.lower():
+            continue
+        if contact.location and line.lower() == contact.location.lower():
+            continue
+        if _CONTACT_LABEL_RE.search(line) or EMAIL_RE.search(line) or PHONE_RE.search(line) or LINK_RE.search(line):
+            continue
+        if _TITLE_FRAGMENT_RE.match(left):
+            continue
+        words = line.split()
+        if len(words) >= 5 or (len(words) >= 3 and TERMINAL_RE.search(line)):
+            kept.append(line)
+    return " ".join(kept)
+
+
 def _clean_summary(summary: str, contact: ContactInfo) -> str:
     text = summary
     for bit in [contact.name, contact.email, contact.phone, contact.location, *contact.links]:
@@ -642,7 +692,7 @@ def parse_resume_text(
     certifications = [
         item for item in _lines_as_list(sections.get("certifications", "")) if is_real_certification(item)
     ]
-    summary_source = sections.get("summary", "").strip()
+    summary_source = sections.get("summary", "").strip() or _preamble_summary(preamble, contact)
     summary = _clean_summary(strip_meta_text(summary_source), contact) if summary_source else ""
     achievements = _lines_as_list(sections.get("achievements", ""))
 
