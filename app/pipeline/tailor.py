@@ -388,7 +388,11 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
     resume = sanitize_resume(resume)
     tailored = resume.model_copy(deep=True)
     if isinstance(payload.get("summary"), str) and payload["summary"].strip():
-        tailored.summary = strip_placeholders(payload["summary"].strip())
+        candidate_summary = strip_placeholders(payload["summary"].strip())
+        from app.validation.claims import bullet_is_grounded
+
+        if bullet_is_grounded(resume.raw_text, candidate_summary, resume):
+            tailored.summary = candidate_summary
     if isinstance(payload.get("technical_skills"), list):
         source_skills = {s.lower() for s in resume.technical_skills}
         source_text = " ".join(

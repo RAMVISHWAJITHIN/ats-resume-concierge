@@ -85,9 +85,20 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.lower())
 
 
+TERM_VARIANTS = {
+    "communication": ("communication", "communicate", "communicates", "communicated", "communicating"),
+    "communicate": ("communication", "communicate", "communicates", "communicated", "communicating"),
+}
+
+
 def _contains_term(haystack: str, term: str) -> bool:
     pattern = r"(?<![A-Za-z0-9])" + re.escape(term.lower()) + r"(?![A-Za-z0-9])"
     return re.search(pattern, haystack) is not None
+
+
+def _contains_requirement(haystack: str, term: str) -> bool:
+    variants = TERM_VARIANTS.get(term.lower().strip(), (term.lower(),))
+    return any(_contains_term(haystack, variant) for variant in variants)
 
 
 def _skill_evidence(resume: ResumeDocument) -> str:
@@ -96,6 +107,8 @@ def _skill_evidence(resume: ResumeDocument) -> str:
         parts.extend(job.bullets)
     for project in resume.projects:
         parts.extend(project.bullets)
+    parts.extend(resume.other_sections.values())
+    parts.extend(resume.achievements)
     return _normalize(evidence_without_injection(" ".join(parts)))
 
 
@@ -152,7 +165,7 @@ def requirement_evidenced(term: str, evidence: str, resume: ResumeDocument) -> b
     lowered = term.lower()
     if "bachelor" in lowered or "master" in lowered or "degree" in lowered or "b.tech" in lowered:
         return education_requirement_status(resume, term) == "met"
-    return any(_contains_term(evidence, alias) for alias in _alias_terms(term))
+    return any(_contains_requirement(evidence, alias) for alias in _alias_terms(term))
 
 
 def _coverage(
