@@ -168,6 +168,11 @@ async def optimize_resume(
             "score": optimized_score.model_dump(),
             "changes": [change.model_dump() for change in tailored.changes],
             "changes_message": _changes_message(tailored.changes, llm_used),
+            "score_note": (
+                ""
+                if optimized_score.total != baseline.total
+                else "The optimized resume scores the same because no grounded improvement changed a scored field."
+            ),
             "follow_up_questions": tailored.follow_up_questions,
             "placeholders": tailored.placeholders,
             "validation_issues": [issue.model_dump() for issue in tailored.validation_issues],

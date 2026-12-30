@@ -77,6 +77,51 @@ def _extract_page_text(page: Any) -> str:
     return page.extract_text() or ""
 
 
+def _extract_pdf_columns(content: bytes) -> str:
+    """Rebuild reading order from word positions, splitting large x-gaps."""
+    import pdfplumber
+
+    pages: list[str] = []
+    name_candidate = ""
+    name_size = 0.0
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        for page in pdf.pages:
+            words = page.extract_words(extra_attrs=["size", "fontname"], use_text_flow=False) or []
+            lines: dict[int, list[dict[str, Any]]] = {}
+            for word in words:
+                key = round(float(word["top"]))
+                lines.setdefault(key, []).append(word)
+            page_lines: list[str] = []
+            page_width = float(page.width)
+            for key in sorted(lines):
+                row = sorted(lines[key], key=lambda item: float(item["x0"]))
+                if not row:
+                    continue
+                size = max(float(item.get("size") or 0) for item in row)
+                clusters: list[list[dict[str, Any]]] = [[row[0]]]
+                for word in row[1:]:
+                    gap = float(word["x0"]) - float(clusters[-1][-1]["x1"])
+                    right_aligned = float(row[-1]["x1"]) >= page_width - 72
+                    if gap > 18 and right_aligned:
+                        clusters.append([word])
+                    else:
+                        clusters[-1].append(word)
+                parts = [" ".join(str(item["text"]) for item in cluster).strip() for cluster in clusters]
+                parts = [part for part in parts if part]
+                if not parts:
+                    continue
+                text = parts[0] if len(parts) == 1 else " | ".join(parts)
+                page_lines.append(text)
+                if size > name_size and len(parts[0].split()) <= 5 and not re.search(r"[:@]", parts[0]):
+                    name_candidate = parts[0]
+                    name_size = size
+            pages.append("\n".join(page_lines))
+    text = "\n\n".join(pages).strip()
+    if name_candidate and not text.startswith(name_candidate):
+        text = name_candidate + "\n" + text
+    return text
+
+
 def extract_pdf(content: bytes) -> ExtractionResult:
     warnings: list[str] = []
     try:
@@ -91,15 +136,20 @@ def extract_pdf(content: bytes) -> ExtractionResult:
             raise UploadError("Encrypted PDFs are not supported. Please upload an unlocked file.") from exc
 
     pages: list[str] = []
-    for index, page in enumerate(reader.pages, start=1):
-        try:
-            page_text = _extract_page_text(page)
-        except Exception:
-            page_text = ""
-            warnings.append(f"Page {index} could not be fully extracted.")
-        pages.append(page_text)
-
-    text = "\n\n".join(pages).strip()
+    try:
+        text = _extract_pdf_columns(content)
+    except Exception:
+        text = ""
+        warnings.append("Column-aware PDF extraction failed; a plain text fallback was used.")
+    if not text:
+        for index, page in enumerate(reader.pages, start=1):
+            try:
+                page_text = _extract_page_text(page)
+            except Exception:
+                page_text = ""
+                warnings.append(f"Page {index} could not be fully extracted.")
+            pages.append(page_text)
+        text = "\n\n".join(pages).strip()
     scanned = len(text) < 40
     ocr_used = False
     available = ocr_available()

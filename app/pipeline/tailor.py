@@ -8,6 +8,7 @@ from typing import Any
 
 from app.parsing.resume_parser import resume_to_markdown
 from app.schemas import DiffChange, JobDescription, ResumeDocument, TailoredResume
+from app.scoring.ats import skill_mentioned
 from app.validation.claims import strip_placeholders, validate_claims
 
 GERUND_TO_PAST = {
@@ -334,6 +335,22 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
     remainder = [skill for skill in tailored.technical_skills if skill not in prioritized]
     if prioritized:
         tailored.technical_skills = prioritized + remainder
+    evidenced = " ".join(
+        [
+            *resume.technical_skills,
+            *resume.soft_skills,
+            resume.summary,
+            *[bullet for job in resume.experience for bullet in job.bullets],
+            *[bullet for project in resume.projects for bullet in project.bullets],
+            *resume.other_sections.values(),
+        ]
+    )
+    listed = {skill.lower() for skill in tailored.technical_skills}
+    for skill in jd_skills:
+        token = skill.strip()
+        if token and token.lower() not in listed and skill_mentioned(token, evidenced):
+            tailored.technical_skills.append(token)
+            listed.add(token.lower())
 
     for job in tailored.experience:
         job.bullets = merge_truncated_bullets(job.bullets)
@@ -412,9 +429,7 @@ def apply_model_tailor(resume: ResumeDocument, payload: dict[str, Any]) -> Tailo
         for skill in payload["technical_skills"]:
             if not isinstance(skill, str) or skill.lower() in soft:
                 continue
-            skill_tokens = set(re.findall(r"[a-z0-9+#.]+", skill.lower()))
-            source_tokens = set(re.findall(r"[a-z0-9+#.]+", source_text))
-            if skill.lower() in source_skills or skill.lower() in source_text or (skill_tokens and skill_tokens <= source_tokens):
+            if skill.lower() in source_skills or skill_mentioned(skill, source_text):
                 kept.append(skill)
         if kept:
             tailored.technical_skills = kept

@@ -64,11 +64,8 @@ async def test_optimize_merges_wrapped_project_tail_and_reports_empty_changes() 
         jd_text="Junior developer. Required: Python.",
         provider=None,
     )
-    assert result["optimized"]["changes"] == []
-    assert result["optimized"]["changes_message"] == (
-        "AI rewriting was unavailable, so the deterministic path ran. "
-        "No wording changes were needed. Your bullets already match the job description."
-    )
+    assert all(change["section"] != "projects" for change in result["optimized"]["changes"])
+    assert "Built the planner in Python." in result["optimized"]["resume"]["projects"][0]["bullets"]
     assert result["llm_used"] is False
     assert result["llm_notice"]
 

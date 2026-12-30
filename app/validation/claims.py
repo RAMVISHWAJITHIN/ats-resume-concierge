@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from app.schemas import ClaimIssue, ResumeDocument
+from app.scoring.ats import skill_mentioned
 
 METRIC_RE = re.compile(
     r"(\d+(?:\.\d+)?\s*%|\$\s*\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?\s*(?:x|k|m|million|billion|users|customers|hours|days|weeks)\b)",
@@ -119,7 +120,7 @@ def validate_claims(source: ResumeDocument, generated_text: str) -> list[ClaimIs
                 continue
             known_soft = {s.lower() for s in source.soft_skills}
             if (
-                token not in source_text
+                not skill_mentioned(token, source_text)
                 and token not in {s.lower() for s in source.technical_skills}
                 and token not in known_soft
             ):
