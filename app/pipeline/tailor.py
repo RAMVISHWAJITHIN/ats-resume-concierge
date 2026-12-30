@@ -334,6 +334,22 @@ def deterministic_tailor(resume: ResumeDocument, jd: JobDescription) -> Tailored
     remainder = [skill for skill in tailored.technical_skills if skill not in prioritized]
     if prioritized:
         tailored.technical_skills = prioritized + remainder
+    evidenced = " ".join(
+        [
+            *resume.technical_skills,
+            *resume.soft_skills,
+            resume.summary,
+            *[bullet for job in resume.experience for bullet in job.bullets],
+            *[bullet for project in resume.projects for bullet in project.bullets],
+            *resume.other_sections.values(),
+        ]
+    ).lower()
+    listed = {skill.lower() for skill in tailored.technical_skills}
+    for skill in jd_skills:
+        token = skill.strip()
+        if token and token.lower() not in listed and token.lower() in evidenced:
+            tailored.technical_skills.append(token)
+            listed.add(token.lower())
 
     for job in tailored.experience:
         job.bullets = merge_truncated_bullets(job.bullets)

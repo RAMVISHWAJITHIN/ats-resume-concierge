@@ -170,6 +170,9 @@ def _section_blocks(resume: ResumeDocument, key: str, template: dict[str, str], 
             dates = format_dates(job.start, job.end)
             location = collapse(job.location)
             primary_left = employer or title
+            if employer and location and location.lower() not in employer.lower():
+                primary_left = f"{employer}, {location}"
+                location = ""
             secondary_left = title if employer else ""
             if not primary_left and not job.bullets:
                 continue

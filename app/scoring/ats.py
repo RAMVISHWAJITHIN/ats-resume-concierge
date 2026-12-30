@@ -314,6 +314,9 @@ def score_resume(
     ]
 
     skill_evidence = _skill_evidence(evidence_source)
+    listed_skills = _normalize(
+        " ".join(evidence_source.technical_skills) + " " + " ".join(evidence_source.soft_skills)
+    )
     degree_evidence = _degree_evidence(evidence_source)
     experience_evidence = _experience_evidence(evidence_source)
 
@@ -346,7 +349,7 @@ def score_resume(
 
     required_coverage, matched_required, missing_required = _coverage_split(required_terms)
     preferred_coverage, matched_preferred, missing_preferred = _coverage_split(preferred_terms)
-    tech_coverage, _, missing_tech = _coverage_split(tech_terms)
+    tech_coverage, _, missing_tech = _coverage(tech_terms, listed_skills, evidence_source)
 
     scored_resume = parsed_resume if source_resume is None else source_resume
     experience = _experience_score(scored_resume, parsed_jd, _experience_evidence(scored_resume))

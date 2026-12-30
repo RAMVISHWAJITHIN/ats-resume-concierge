@@ -445,6 +445,7 @@ function renderResult(): string {
         <p class="muted">Optimized estimate</p>
         <p class="score">${optimized.total}</p>
         <p>Required coverage ${optimized.required_coverage}%</p>
+        ${original.total === optimized.total ? `<p class="muted">${escapeHtml(result.optimized.score_note || "The optimized resume scores the same because no grounded improvement changed a scored field.")}</p>` : ""}
       </article>
     </section>
     <section class="card" style="margin-top:16px">

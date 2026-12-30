@@ -9,7 +9,7 @@ from app.generation.model import Run
 from app.schemas import ContactInfo, ResumeDocument
 
 ALLOWED_SCHEMES = {"http", "https", "mailto", "tel"}
-BULLET_PREFIX = re.compile(r"^\s*(?:[-*•●▪◦‣\u2013\u2014]|->|→|\d+[.)])\s*")
+BULLET_PREFIX = re.compile(r"^\s*(?:[-*•●▪◦‣\u2013\u2014]|->|→|\d+[.)]|o\b)\s*")
 MD_MARKS = re.compile(r"(\*\*|__|\*|_|`)")
 WHITESPACE = re.compile(r"\s+")
 MONTHS = {
